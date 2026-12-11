@@ -1,0 +1,395 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile for an aspirant synced across devices (contains PII visible only to owner).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 24000
+        },
+        "avatarId": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "targetExam": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "twoFactorEnabled": {
+          "type": "boolean"
+        },
+        "twoFactorSecret": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "twoFactorBackupHashes": {
+          "type": "array"
+        },
+        "trustedDeviceIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Owner-only synced XP stats, streak state, and Daily Planner tasks across devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "totalXp": {
+          "type": "integer"
+        },
+        "streakDays": {
+          "type": "integer"
+        },
+        "xpStatsJson": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "plannerTasksJson": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "dailyMoodsJson": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "totalXp", "streakDays", "xpStatsJson", "plannerTasksJson", "dailyMoodsJson", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public-facing student identity card with zero PII (name, username, photo/avatar only).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 24000
+        },
+        "avatarId": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Unique global username reservation keyed by lowercase username.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["username", "ownerId", "createdAt"]
+    },
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "A PDF-based CBT mock test attempt with per-question answers, timing, answer key, and analytics.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "testTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "pdfFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "totalQuestions": {
+          "type": "integer"
+        },
+        "durationMinutes": {
+          "type": "integer"
+        },
+        "marksCorrect": {
+          "type": "number"
+        },
+        "marksNegative": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["awaiting_key", "completed"]
+        },
+        "answers": {
+          "type": "array",
+          "description": "Selected option per question ('A' | 'B' | 'C' | 'D' | '')."
+        },
+        "markedForReview": {
+          "type": "array",
+          "description": "Whether each question was marked for review."
+        },
+        "timePerQuestionSec": {
+          "type": "array",
+          "description": "Seconds spent on each question."
+        },
+        "answerKey": {
+          "type": "array",
+          "description": "Official answer key option per question."
+        },
+        "attemptedCount": {
+          "type": "integer"
+        },
+        "correctCount": {
+          "type": "integer"
+        },
+        "wrongCount": {
+          "type": "integer"
+        },
+        "unattemptedCount": {
+          "type": "integer"
+        },
+        "score": {
+          "type": "number"
+        },
+        "maxScore": {
+          "type": "number"
+        },
+        "accuracyPercent": {
+          "type": "number"
+        },
+        "totalTimeSec": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "testTitle",
+        "pdfFileName",
+        "totalQuestions",
+        "durationMinutes",
+        "marksCorrect",
+        "marksNegative",
+        "status",
+        "answers",
+        "markedForReview",
+        "timePerQuestionSec",
+        "answerKey",
+        "attemptedCount",
+        "correctCount",
+        "wrongCount",
+        "unattemptedCount",
+        "score",
+        "maxScore",
+        "accuracyPercent",
+        "totalTimeSec",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Publicly visible score entry for the student leaderboard (no PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "attemptId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "testTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "totalQuestions": {
+          "type": "integer"
+        },
+        "correctCount": {
+          "type": "integer"
+        },
+        "wrongCount": {
+          "type": "integer"
+        },
+        "score": {
+          "type": "number"
+        },
+        "maxScore": {
+          "type": "number"
+        },
+        "accuracyPercent": {
+          "type": "number"
+        },
+        "totalTimeSec": {
+          "type": "integer"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "attemptId",
+        "displayName",
+        "testTitle",
+        "totalQuestions",
+        "correctCount",
+        "wrongCount",
+        "score",
+        "maxScore",
+        "accuracyPercent",
+        "totalTimeSec",
+        "isPublic",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private aspirant profile documents keyed by Firebase Auth UID (email, phone, address, 2FA settings)."
+    },
+    "/userProgress/{userId}": {
+      "schema": { "$ref": "#/entities/UserProgress" },
+      "description": "Owner-only synced Daily Planner tasks, study moods, streaks, and XP across devices."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public student profile cards containing only displayName, username, photoURL, and avatarId (zero PII)."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameReservation" },
+      "description": "Global unique username reservations keyed by lowercase username."
+    },
+    "/testAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/TestAttempt" },
+      "description": "Saved CBT test attempts, answer keys, per-question timings, and score analytics."
+    },
+    "/leaderboardEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public student leaderboard entries linked to completed test attempts."
+    }
+  }
+}

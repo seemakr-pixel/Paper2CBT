@@ -1,0 +1,6 @@
+{
+  "name": "Paper2CBT",
+  "description": "Convert any PDF mock test or PYQ paper into an interactive JEE/NEET-style CBT exam with smart question cropping, custom timer, negative marking, detailed analytics, offline mode, and student leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

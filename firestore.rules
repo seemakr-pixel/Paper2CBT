@@ -1,0 +1,323 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(name) {
+      return name is string && name.size() >= 3 && name.size() <= 30 && name.matches('^[a-z0-9_]+$');
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string && url.size() <= 24000 && (
+        url == '' ||
+        url.matches('^https://.*') ||
+        url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'email', 'photoURL',
+          'avatarId', 'phone', 'address', 'targetExam',
+          'twoFactorEnabled', 'twoFactorSecret', 'twoFactorBackupHashes', 'trustedDeviceIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && (!('username' in data) || isValidUsername(data.username))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('photoURL' in data) || isValidPhotoUrl(data.photoURL))
+        && (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 30))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 200))
+        && (!('targetExam' in data) || (data.targetExam is string && data.targetExam.size() <= 60))
+        && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
+        && (!('twoFactorSecret' in data) || (data.twoFactorSecret is string && data.twoFactorSecret.size() <= 128))
+        && (!('twoFactorBackupHashes' in data) || (
+          data.twoFactorBackupHashes is list
+          && data.twoFactorBackupHashes.size() <= 12
+          && (data.twoFactorBackupHashes.size() == 0 || data.twoFactorBackupHashes[0] is string)
+        ))
+        && (!('trustedDeviceIds' in data) || (
+          data.trustedDeviceIds is list
+          && data.trustedDeviceIds.size() <= 10
+          && (data.trustedDeviceIds.size() == 0 || data.trustedDeviceIds[0] is string)
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProgress(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'totalXp', 'streakDays', 'xpStatsJson', 'plannerTasksJson', 'dailyMoodsJson', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'totalXp', 'streakDays', 'xpStatsJson', 'plannerTasksJson', 'dailyMoodsJson', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.totalXp is int && data.totalXp >= 0 && data.totalXp <= 1000000
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650
+        && data.xpStatsJson is string && data.xpStatsJson.size() <= 65536
+        && data.plannerTasksJson is string && data.plannerTasksJson.size() <= 120000
+        && data.dailyMoodsJson is string && data.dailyMoodsJson.size() <= 16000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'photoURL', 'avatarId', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && (!('username' in data) || isValidUsername(data.username))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoURL' in data) || isValidPhotoUrl(data.photoURL))
+        && (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 30))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameReservation(data, username) {
+      return data.keys().hasAll(['username', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['username', 'ownerId', 'createdAt'])
+        && isValidUsername(data.username) && data.username == username
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTestAttempt(data, attemptId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'testTitle', 'pdfFileName', 'totalQuestions', 'durationMinutes',
+          'marksCorrect', 'marksNegative', 'status', 'answers', 'markedForReview',
+          'timePerQuestionSec', 'answerKey', 'attemptedCount', 'correctCount', 'wrongCount',
+          'unattemptedCount', 'score', 'maxScore', 'accuracyPercent', 'totalTimeSec',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'testTitle', 'pdfFileName', 'totalQuestions', 'durationMinutes',
+          'marksCorrect', 'marksNegative', 'status', 'answers', 'markedForReview',
+          'timePerQuestionSec', 'answerKey', 'attemptedCount', 'correctCount', 'wrongCount',
+          'unattemptedCount', 'score', 'maxScore', 'accuracyPercent', 'totalTimeSec',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == attemptId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 120
+        && data.pdfFileName is string && data.pdfFileName.size() >= 1 && data.pdfFileName.size() <= 160
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 300
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.marksCorrect is number && data.marksCorrect >= 0 && data.marksCorrect <= 100
+        && data.marksNegative is number && data.marksNegative >= 0 && data.marksNegative <= 100
+        && data.status is string && data.status in ['awaiting_key', 'completed']
+        && data.answers is list && data.answers.size() <= 300
+        && (data.answers.size() == 0 || data.answers[0] is string)
+        && data.markedForReview is list && data.markedForReview.size() <= 300
+        && (data.markedForReview.size() == 0 || data.markedForReview[0] is bool)
+        && data.timePerQuestionSec is list && data.timePerQuestionSec.size() <= 300
+        && (data.timePerQuestionSec.size() == 0 || data.timePerQuestionSec[0] is number)
+        && data.answerKey is list && data.answerKey.size() <= 300
+        && (data.answerKey.size() == 0 || data.answerKey[0] is string)
+        && data.attemptedCount is int && data.attemptedCount >= 0 && data.attemptedCount <= 300
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 300
+        && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 300
+        && data.unattemptedCount is int && data.unattemptedCount >= 0 && data.unattemptedCount <= 300
+        && data.score is number && data.score >= -30000 && data.score <= 30000
+        && data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 30000
+        && data.accuracyPercent is number && data.accuracyPercent >= 0 && data.accuracyPercent <= 100
+        && data.totalTimeSec is int && data.totalTimeSec >= 0 && data.totalTimeSec <= 36000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, entryId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'attemptId', 'displayName', 'testTitle', 'totalQuestions',
+          'correctCount', 'wrongCount', 'score', 'maxScore', 'accuracyPercent',
+          'totalTimeSec', 'isPublic', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'attemptId', 'displayName', 'testTitle', 'totalQuestions',
+          'correctCount', 'wrongCount', 'score', 'maxScore', 'accuracyPercent',
+          'totalTimeSec', 'isPublic', 'createdAt'
+        ])
+        && isValidId(data.id) && data.id == entryId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.attemptId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 120
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 300
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 300
+        && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 300
+        && data.score is number && data.score >= -30000 && data.score <= 30000
+        && data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 30000
+        && data.accuracyPercent is number && data.accuracyPercent >= 0 && data.accuracyPercent <= 100
+        && data.totalTimeSec is int && data.totalTimeSec >= 0 && data.totalTimeSec <= 36000
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Private User Profiles (PII Isolated - Owner Only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'displayName', 'email', 'photoURL',
+          'avatarId', 'phone', 'address', 'targetExam',
+          'twoFactorEnabled', 'twoFactorSecret', 'twoFactorBackupHashes', 'trustedDeviceIds',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 1b. Owner-Only Cross-Device Progress (XP, Streaks & Daily Planner)
+    match /userProgress/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProgress(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProgress(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalXp', 'streakDays', 'xpStatsJson', 'plannerTasksJson', 'dailyMoodsJson', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 2. Public Student Profiles (Name, Username, Photo/Avatar Only - Zero PII)
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn()
+        && resource.data.uid is string
+        && resource.data.displayName is string;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'displayName', 'photoURL', 'avatarId', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 3. Global Unique Username Reservations (No PII, atomic first-come-first-served)
+    match /usernames/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidUsername(username)
+        && !exists(/databases/$(database)/documents/usernames/$(username))
+        && isValidUsernameReservation(incoming(), username)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidUsername(username)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 4. Private Test Attempts & Analytics
+    match /testAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(attemptId)
+        && isValidTestAttempt(incoming(), attemptId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(attemptId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'completed'
+        && isValidTestAttempt(incoming(), attemptId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().status == 'completed'
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'answerKey', 'attemptedCount', 'correctCount', 'wrongCount',
+          'unattemptedCount', 'score', 'maxScore', 'accuracyPercent', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && isValidId(attemptId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // 5. Public Student Leaderboard (No PII)
+    match /leaderboardEntries/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && existing().isPublic == true;
+      allow list: if isSignedIn() && resource.data.isPublic == true && resource.data.score is number;
+
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && isValidLeaderboardEntry(incoming(), entryId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/testAttempts/$(incoming().attemptId))
+        && get(/databases/$(database)/documents/testAttempts/$(incoming().attemptId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/testAttempts/$(incoming().attemptId)).data.status == 'completed'
+        && get(/databases/$(database)/documents/testAttempts/$(incoming().attemptId)).data.score == incoming().score
+        && get(/databases/$(database)/documents/testAttempts/$(incoming().attemptId)).data.maxScore == incoming().maxScore;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(entryId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
