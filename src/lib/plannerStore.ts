@@ -58,8 +58,11 @@ export const DAILY_WARMUPS: FlashWarmupCard[] = [
 ];
 
 export function getTodaysWarmup(): FlashWarmupCard {
-  const dayNum = Math.floor(Date.now() / (1000 * 60 * 60 * 24));
-  return DAILY_WARMUPS[dayNum % DAILY_WARMUPS.length];
+  const now = new Date();
+  const localEpochDays = Math.floor(
+    new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / (1000 * 60 * 60 * 24)
+  );
+  return DAILY_WARMUPS[Math.abs(localEpochDays) % DAILY_WARMUPS.length];
 }
 
 export function loadPlannerTasks(): PlannerTask[] {

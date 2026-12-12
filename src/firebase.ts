@@ -851,7 +851,25 @@ export async function reloadAuthUser(): Promise<User | null> {
 }
 
 export async function signInWithGoogle(trustOwnerDevice = true): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+  let result;
+  try {
+    result = await signInWithPopup(auth, googleProvider);
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `Domain "${host}" is not authorized in Firebase Console yet. Add "${host}" under Authentication → Settings → Authorized domains.`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Sign-in popup was blocked by your browser. Please allow popups and try again.');
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error('Google Sign-In was cancelled before finishing.');
+    }
+    throw err;
+  }
   await upsertUserProfile(result.user);
   if (trustOwnerDevice) {
     const prof = await getUserProfile(result.user.uid).catch(() => null);

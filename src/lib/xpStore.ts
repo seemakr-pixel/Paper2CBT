@@ -7,6 +7,8 @@ export interface XPStats {
   streakDays: number;
   lastActiveDate: string;
   lastStreakBonusDate: string;
+  streakFreezes: number;
+  lastFreezeSavedDate: string;
   questionsSolvedTotal: number;
   testsCompletedTotal: number;
   plannerTasksCompletedTotal: number;
@@ -38,20 +40,66 @@ const XP_PENALTY_WRONG_ANSWER = 1;
 const XP_PLANNER_TASK = 4;
 const XP_DAILY_CHECKIN = 5;
 const XP_FLASH_RECALL = 6;
+export const XP_REVENGE_REDEMPTION = 2;
+export const STREAK_FREEZE_COST_XP = 25;
+export const MAX_STREAK_FREEZES = 3;
+
+export function formatLocalDateKey(d = new Date()): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 export function todayDateKey(): string {
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalDateKey(new Date());
 }
 
 function yesterdayKey(): string {
   const d = new Date();
   d.setDate(d.getDate() - 1);
-  return d.toISOString().slice(0, 10);
+  return formatLocalDateKey(d);
+}
+
+function dayBeforeYesterdayKey(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 2);
+  return formatLocalDateKey(d);
 }
 
 function computeStreakBonusXp(streakDay: number): number {
   if (streakDay <= 0) return 0;
   return 2 + (streakDay - 1) * 3;
+}
+
+export function isStreakAtRisk(stats: XPStats): boolean {
+  if (stats.streakDays < 2) return false;
+  const today = todayDateKey();
+  return stats.lastActiveDate !== today;
+}
+
+function applyAutoStreakFreezeIfEligible(stats: XPStats): { next: XPStats; changed: boolean } {
+  const dby = dayBeforeYesterdayKey();
+  const yest = yesterdayKey();
+  const today = todayDateKey();
+
+  if (
+    stats.streakDays > 0 &&
+    stats.lastActiveDate === dby &&
+    stats.streakFreezes > 0 &&
+    stats.lastFreezeSavedDate !== today
+  ) {
+    return {
+      changed: true,
+      next: {
+        ...stats,
+        lastActiveDate: yest,
+        streakFreezes: Math.max(0, stats.streakFreezes - 1),
+        lastFreezeSavedDate: today,
+      },
+    };
+  }
+  return { next: stats, changed: false };
 }
 
 export function getXPStats(): XPStats {
@@ -61,7 +109,7 @@ export function getXPStats(): XPStats {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<XPStats>;
       const sameDay = parsed.todayDate === today;
-      return {
+      const base: XPStats = {
         totalXp: Math.max(0, Number(parsed.totalXp) || 0),
         todayXp: sameDay ? Math.max(0, Number(parsed.todayXp) || 0) : 0,
         todayDate: today,
@@ -69,6 +117,12 @@ export function getXPStats(): XPStats {
         lastActiveDate: typeof parsed.lastActiveDate === 'string' ? parsed.lastActiveDate : '',
         lastStreakBonusDate:
           typeof parsed.lastStreakBonusDate === 'string' ? parsed.lastStreakBonusDate : '',
+        streakFreezes:
+          typeof parsed.streakFreezes === 'number'
+            ? Math.max(0, Math.min(MAX_STREAK_FREEZES, parsed.streakFreezes))
+            : 1,
+        lastFreezeSavedDate:
+          typeof parsed.lastFreezeSavedDate === 'string' ? parsed.lastFreezeSavedDate : '',
         questionsSolvedTotal: Math.max(0, Number(parsed.questionsSolvedTotal) || 0),
         testsCompletedTotal: Math.max(0, Number(parsed.testsCompletedTotal) || 0),
         plannerTasksCompletedTotal: Math.max(0, Number(parsed.plannerTasksCompletedTotal) || 0),
@@ -86,6 +140,11 @@ export function getXPStats(): XPStats {
           ? parsed.awardedNonTestKeys
           : [],
       };
+      const protectedResult = applyAutoStreakFreezeIfEligible(base);
+      if (protectedResult.changed) {
+        saveXPStats(protectedResult.next);
+      }
+      return protectedResult.next;
     }
   } catch {
     // ignore storage read issues
@@ -97,6 +156,8 @@ export function getXPStats(): XPStats {
     streakDays: 0,
     lastActiveDate: '',
     lastStreakBonusDate: '',
+    streakFreezes: 1,
+    lastFreezeSavedDate: '',
     questionsSolvedTotal: 0,
     testsCompletedTotal: 0,
     plannerTasksCompletedTotal: 0,
@@ -117,21 +178,58 @@ function saveXPStats(stats: XPStats): void {
   }
 }
 
-function advanceStreak(current: XPStats, activeToday: boolean): { streakDays: number; lastActiveDate: string } {
+function advanceStreak(
+  current: XPStats,
+  activeToday: boolean
+): {
+  streakDays: number;
+  lastActiveDate: string;
+  streakFreezes: number;
+  lastFreezeSavedDate: string;
+} {
   if (!activeToday) {
-    return { streakDays: current.streakDays, lastActiveDate: current.lastActiveDate };
+    return {
+      streakDays: current.streakDays,
+      lastActiveDate: current.lastActiveDate,
+      streakFreezes: current.streakFreezes,
+      lastFreezeSavedDate: current.lastFreezeSavedDate,
+    };
   }
   const today = todayDateKey();
   const yest = yesterdayKey();
+  const dby = dayBeforeYesterdayKey();
   let nextStreak = current.streakDays;
+  let nextFreezes = current.streakFreezes;
+  let nextSavedDate = current.lastFreezeSavedDate;
+
   if (current.lastActiveDate === today) {
     nextStreak = Math.max(1, current.streakDays);
   } else if (current.lastActiveDate === yest) {
     nextStreak = current.streakDays + 1;
+  } else if (current.lastActiveDate === dby && current.streakDays > 0 && current.streakFreezes > 0) {
+    nextStreak = current.streakDays + 1;
+    nextFreezes = Math.max(0, current.streakFreezes - 1);
+    nextSavedDate = today;
   } else {
     nextStreak = 1;
   }
-  return { streakDays: nextStreak, lastActiveDate: today };
+
+  // Earn +1 Streak Freeze on every 5-day milestone if room remains
+  if (
+    current.lastActiveDate !== today &&
+    nextStreak > 0 &&
+    nextStreak % 5 === 0 &&
+    nextFreezes < MAX_STREAK_FREEZES
+  ) {
+    nextFreezes += 1;
+  }
+
+  return {
+    streakDays: nextStreak,
+    lastActiveDate: today,
+    streakFreezes: nextFreezes,
+    lastFreezeSavedDate: nextSavedDate,
+  };
 }
 
 /**
@@ -158,6 +256,8 @@ export function recordAttemptSubmissionXP(attemptId: string, attemptedCount: num
     todayDate: today,
     streakDays: streak.streakDays,
     lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
     questionsSolvedTotal: current.questionsSolvedTotal + cleanAttempted,
     pendingAttemptXpById: {
       ...current.pendingAttemptXpById,
@@ -229,6 +329,8 @@ export function awardFinalAssessmentXP(
     todayDate: today,
     streakDays: streak.streakDays,
     lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
     lastStreakBonusDate: streakBonusXp > 0 ? today : current.lastStreakBonusDate,
     testsCompletedTotal: current.testsCompletedTotal + 1,
     pendingAttemptXpById: updatedPending,
@@ -264,6 +366,8 @@ export function awardPlannerTaskXP(taskId: string): { earnedXp: number; stats: X
     todayDate: today,
     streakDays: streak.streakDays,
     lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
     plannerTasksCompletedTotal: current.plannerTasksCompletedTotal + 1,
     awardedNonTestKeys: [...current.awardedNonTestKeys, key, dailyKey].slice(-500),
   };
@@ -290,6 +394,8 @@ export function awardDailyCheckInXP(dateKey: string): { earnedXp: number; stats:
     todayDate: today,
     streakDays: streak.streakDays,
     lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
     dailyCheckInsTotal: current.dailyCheckInsTotal + 1,
     awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
   };
@@ -320,6 +426,8 @@ export function awardFocusSprintXP(
     todayDate: today,
     streakDays: streak.streakDays,
     lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
     focusSessionsCompletedTotal: current.focusSessionsCompletedTotal + 1,
     awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
   };
@@ -346,11 +454,71 @@ export function awardFlashRecallXP(dateKey: string): { earnedXp: number; stats: 
     todayDate: today,
     streakDays: streak.streakDays,
     lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
     flashRecallsCompletedTotal: current.flashRecallsCompletedTotal + 1,
     awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
   };
   saveXPStats(next);
   return { earnedXp: XP_FLASH_RECALL, stats: next };
+}
+
+/**
+ * Redemption / Revenge Deck XP: Solving a previously missed or skipped question cleanly.
+ */
+export function awardRevengeRedemptionXP(
+  attemptId: string,
+  questionNumber: number
+): { earnedXp: number; stats: XPStats } {
+  const current = getXPStats();
+  const key = `revenge_${attemptId}_${questionNumber}`;
+  if (current.awardedNonTestKeys.includes(key)) {
+    return { earnedXp: 0, stats: current };
+  }
+  const today = todayDateKey();
+  const streak = advanceStreak(current, true);
+
+  const next: XPStats = {
+    ...current,
+    totalXp: current.totalXp + XP_REVENGE_REDEMPTION,
+    todayXp: (current.todayDate === today ? current.todayXp : 0) + XP_REVENGE_REDEMPTION,
+    todayDate: today,
+    streakDays: streak.streakDays,
+    lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
+  };
+  saveXPStats(next);
+  return { earnedXp: XP_REVENGE_REDEMPTION, stats: next };
+}
+
+/**
+ * Unlock/Equip +1 Streak Freeze Shield using 25 Rank XP (max 3 shields).
+ */
+export function buyStreakFreezeWithXP(): {
+  ok: boolean;
+  reason?: string;
+  stats: XPStats;
+} {
+  const current = getXPStats();
+  if (current.streakFreezes >= MAX_STREAK_FREEZES) {
+    return { ok: false, reason: `Max ${MAX_STREAK_FREEZES} Freeze Shields already equipped!`, stats: current };
+  }
+  if (current.totalXp < STREAK_FREEZE_COST_XP) {
+    return {
+      ok: false,
+      reason: `Need ${STREAK_FREEZE_COST_XP} XP to equip a Freeze Shield (${STREAK_FREEZE_COST_XP - current.totalXp} XP more).`,
+      stats: current,
+    };
+  }
+  const next: XPStats = {
+    ...current,
+    totalXp: Math.max(0, current.totalXp - STREAK_FREEZE_COST_XP),
+    streakFreezes: current.streakFreezes + 1,
+  };
+  saveXPStats(next);
+  return { ok: true, stats: next };
 }
 
 export function reconcileXPFromAttempts(attempts: TestAttemptRecord[]): XPStats {
@@ -375,28 +543,74 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
   if (!cloudStats || typeof cloudStats !== 'object') return local;
 
   const today = todayDateKey();
-  const mergedNonTest = Array.from(
-    new Set([
-      ...(Array.isArray(cloudStats.awardedNonTestKeys) ? cloudStats.awardedNonTestKeys : []),
-      ...local.awardedNonTestKeys,
-    ])
-  ).slice(-500);
+  const cloudNonTestArr = Array.isArray(cloudStats.awardedNonTestKeys)
+    ? cloudStats.awardedNonTestKeys
+    : [];
+  const cloudNonTestSet = new Set(cloudNonTestArr);
 
-  const mergedAttempts = Array.from(
-    new Set([
-      ...(Array.isArray(cloudStats.awardedAttemptIds) ? cloudStats.awardedAttemptIds : []),
-      ...local.awardedAttemptIds,
-    ])
-  ).slice(-500);
+  // Calculate unseen pre-login / offline non-test XP & counts not yet present in cloudStats
+  let unseenTotalXp = 0;
+  let unseenTodayXp = 0;
+  let unseenTasks = 0;
+  let unseenFocus = 0;
+  let unseenCheckIns = 0;
+  let unseenRecalls = 0;
+
+  for (const key of local.awardedNonTestKeys) {
+    if (cloudNonTestSet.has(key)) continue;
+    if (key.startsWith('planner_') && !key.startsWith('planner_day_')) {
+      unseenTasks++;
+      unseenTotalXp += XP_PLANNER_TASK;
+      if (local.awardedNonTestKeys.includes(`planner_day_${today}_${key.slice(8)}`)) {
+        unseenTodayXp += XP_PLANNER_TASK;
+      }
+    } else if (key.startsWith('checkin_')) {
+      unseenCheckIns++;
+      unseenTotalXp += XP_DAILY_CHECKIN;
+      if (key === `checkin_${today}`) unseenTodayXp += XP_DAILY_CHECKIN;
+    } else if (key.startsWith('recall_')) {
+      unseenRecalls++;
+      unseenTotalXp += XP_FLASH_RECALL;
+      if (key === `recall_${today}`) unseenTodayXp += XP_FLASH_RECALL;
+    } else if (key.startsWith('focus_')) {
+      unseenFocus++;
+      unseenTotalXp += 6;
+      if (local.todayDate === today) unseenTodayXp += 6;
+    } else if (key.startsWith('revenge_')) {
+      unseenTotalXp += XP_REVENGE_REDEMPTION;
+      if (local.todayDate === today) unseenTodayXp += XP_REVENGE_REDEMPTION;
+    }
+  }
+
+  const mergedNonTest = Array.from(new Set([...cloudNonTestArr, ...local.awardedNonTestKeys])).slice(-500);
+
+  const cloudAttemptsArr = Array.isArray(cloudStats.awardedAttemptIds)
+    ? cloudStats.awardedAttemptIds
+    : [];
+  const mergedAttempts = Array.from(new Set([...cloudAttemptsArr, ...local.awardedAttemptIds])).slice(-500);
+
+  const cloudTotalXp = Math.max(0, Number(cloudStats.totalXp) || 0);
+  const cloudTodayXp = cloudStats.todayDate === today ? Math.max(0, Number(cloudStats.todayXp) || 0) : 0;
+  const localTodayXp = local.todayDate === today ? Math.max(0, local.todayXp) : 0;
+
+  const yest = yesterdayKey();
+  const cloudStreak = Math.max(0, Number(cloudStats.streakDays) || 0);
+  const localStreak = Math.max(0, local.streakDays || 0);
+  let mergedStreak = Math.max(localStreak, cloudStreak);
+  if (local.lastActiveDate === today && cloudStats.lastActiveDate === yest && cloudStreak >= localStreak) {
+    mergedStreak = cloudStreak + 1;
+  }
+
+  const cloudFreezes =
+    typeof cloudStats.streakFreezes === 'number'
+      ? Math.max(0, Math.min(MAX_STREAK_FREEZES, cloudStats.streakFreezes))
+      : 1;
 
   const merged: XPStats = {
-    totalXp: Math.max(local.totalXp, Number(cloudStats.totalXp) || 0),
-    todayXp: Math.max(
-      local.todayDate === today ? local.todayXp : 0,
-      cloudStats.todayDate === today ? Number(cloudStats.todayXp) || 0 : 0
-    ),
+    totalXp: Math.max(local.totalXp, cloudTotalXp + unseenTotalXp),
+    todayXp: Math.max(localTodayXp, cloudTodayXp + unseenTodayXp),
     todayDate: today,
-    streakDays: Math.max(local.streakDays, Number(cloudStats.streakDays) || 0),
+    streakDays: mergedStreak,
     lastActiveDate:
       local.lastActiveDate >= (cloudStats.lastActiveDate || '')
         ? local.lastActiveDate
@@ -405,6 +619,11 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
       local.lastStreakBonusDate >= (cloudStats.lastStreakBonusDate || '')
         ? local.lastStreakBonusDate
         : cloudStats.lastStreakBonusDate || '',
+    streakFreezes: Math.max(local.streakFreezes, cloudFreezes),
+    lastFreezeSavedDate:
+      local.lastFreezeSavedDate >= (cloudStats.lastFreezeSavedDate || '')
+        ? local.lastFreezeSavedDate
+        : cloudStats.lastFreezeSavedDate || '',
     questionsSolvedTotal: Math.max(
       local.questionsSolvedTotal,
       Number(cloudStats.questionsSolvedTotal) || 0
@@ -415,19 +634,19 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
     ),
     plannerTasksCompletedTotal: Math.max(
       local.plannerTasksCompletedTotal,
-      Number(cloudStats.plannerTasksCompletedTotal) || 0
+      (Number(cloudStats.plannerTasksCompletedTotal) || 0) + unseenTasks
     ),
     focusSessionsCompletedTotal: Math.max(
       local.focusSessionsCompletedTotal,
-      Number(cloudStats.focusSessionsCompletedTotal) || 0
+      (Number(cloudStats.focusSessionsCompletedTotal) || 0) + unseenFocus
     ),
     dailyCheckInsTotal: Math.max(
       local.dailyCheckInsTotal,
-      Number(cloudStats.dailyCheckInsTotal) || 0
+      (Number(cloudStats.dailyCheckInsTotal) || 0) + unseenCheckIns
     ),
     flashRecallsCompletedTotal: Math.max(
       local.flashRecallsCompletedTotal,
-      Number(cloudStats.flashRecallsCompletedTotal) || 0
+      (Number(cloudStats.flashRecallsCompletedTotal) || 0) + unseenRecalls
     ),
     pendingAttemptXpById: {
       ...(cloudStats.pendingAttemptXpById || {}),

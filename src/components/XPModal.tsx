@@ -1,18 +1,36 @@
-import React from 'react';
-import { Award, Flame, Sparkles, X, Zap } from 'lucide-react';
-import { computeRankTier, type XPStats } from '../lib/xpStore';
+import React, { useState } from 'react';
+import { Award, Flame, Shield, Sparkles, X, Zap } from 'lucide-react';
+import {
+  buyStreakFreezeWithXP,
+  computeRankTier,
+  MAX_STREAK_FREEZES,
+  STREAK_FREEZE_COST_XP,
+  type XPStats,
+} from '../lib/xpStore';
 
 interface XPModalProps {
   open: boolean;
   stats: XPStats;
+  onXPChanged?: (next: XPStats, toastMsg?: string) => void;
   onClose: () => void;
 }
 
-export const XPModal: React.FC<XPModalProps> = ({ open, stats, onClose }) => {
+export const XPModal: React.FC<XPModalProps> = ({ open, stats, onXPChanged, onClose }) => {
+  const [freezeNotice, setFreezeNotice] = useState<string | null>(null);
   if (!open) return null;
 
   const tier = computeRankTier(stats.totalXp);
   const xpNeeded = Math.max(0, tier.nextLevelXp - tier.currentLevelXp);
+
+  const handleEquipFreeze = () => {
+    const res = buyStreakFreezeWithXP();
+    if (res.ok) {
+      setFreezeNotice(`Freeze Shield equipped (${res.stats.streakFreezes}/${MAX_STREAK_FREEZES})!`);
+      onXPChanged?.(res.stats, 'Streak Freeze Shield equipped!');
+    } else if (res.reason) {
+      setFreezeNotice(res.reason);
+    }
+  };
 
   return (
     <div
@@ -65,8 +83,8 @@ export const XPModal: React.FC<XPModalProps> = ({ open, stats, onClose }) => {
           </div>
         </div>
 
-        {/* Stats & Mystery Encouragement (Formula stays hidden!) */}
-        <div className="p-6 space-y-5">
+        {/* Stats & Streak Freeze Armour */}
+        <div className="p-6 space-y-4">
           <div className="grid grid-cols-3 gap-2.5 text-center">
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3">
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Today</p>
@@ -84,17 +102,42 @@ export const XPModal: React.FC<XPModalProps> = ({ open, stats, onClose }) => {
               </p>
             </div>
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Graded</p>
-              <p className="text-lg font-extrabold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {stats.testsCompletedTotal} Tests
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1">
+                <Shield className="w-3 h-3 text-sky-500" />
+                Freezes
+              </p>
+              <p className="text-lg font-extrabold font-mono text-sky-600 dark:text-sky-400 tabular-nums">
+                {stats.streakFreezes}/{MAX_STREAK_FREEZES}
               </p>
             </div>
+          </div>
+
+          <div className="rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900/60 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-sky-900 dark:text-sky-200 inline-flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-sky-500" />
+                Streak Freeze Armour
+              </span>
+              <button
+                type="button"
+                disabled={stats.streakFreezes >= MAX_STREAK_FREEZES}
+                onClick={handleEquipFreeze}
+                className="px-3 py-1 rounded-lg bg-sky-600 text-white font-bold hover:bg-sky-700 disabled:opacity-40 cursor-pointer"
+              >
+                {stats.streakFreezes >= MAX_STREAK_FREEZES
+                  ? 'Max Equipped'
+                  : `+1 Shield (${STREAK_FREEZE_COST_XP} XP)`}
+              </button>
+            </div>
+            {freezeNotice && (
+              <p className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">{freezeNotice}</p>
+            )}
           </div>
 
           <div className="rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/60 p-4 flex items-start gap-3 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
             <Award className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              Every time you finish a test, submit your answer key, and protect your daily streak, your Rank XP unlocks a fresh surprise boost!
+              Finish mock tests, redeem mistakes in the Revenge Deck, and guard your streak with Freeze Shields to level up faster!
             </p>
           </div>
 

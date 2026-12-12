@@ -1,17 +1,48 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getReminderSettings, saveReminderSettings } from '../lib/localStore';
+import { formatLocalDateKey } from '../lib/xpStore';
 import type { DailyReminderSettings } from '../types';
 
-export function useStudyReminder() {
+const GENZ_STUDY_NUDGES = [
+  {
+    title: 'Paper2CBT Reality Check',
+    body: 'Reels scroll karne se rank nahi aati bhai — 1 quick 25m sprint ya mock maar aur streak bacha le!',
+  },
+  {
+    title: 'Lock In Alert',
+    body: 'Chai/coffee ready? Ek chhota practice test solve kar aur aaj ka Aura +100 claim kar!',
+  },
+  {
+    title: 'No-Zero-Day Nudge',
+    body: 'Bas 1 planner task ya 15 PYQs — aaj ka day count karwa le before midnight!',
+  },
+  {
+    title: 'Topper Energy Check',
+    body: 'Jab baaki log phone pe timepass kar rahe hain, tu ek mock solve karke 200 rank upar jump kar sakta hai!',
+  },
+];
+
+function pickNudge(streakDays: number, streakAtRisk: boolean) {
+  if (streakAtRisk && streakDays >= 2) {
+    return {
+      title: `Streak on Oxygen (${streakDays}d)!`,
+      body: `Teri ${streakDays}-day streak danger zone me hai — ek quick sprint ya planner task tick karke lock in ho ja!`,
+    };
+  }
+  const idx = new Date().getDate() % GENZ_STUDY_NUDGES.length;
+  return GENZ_STUDY_NUDGES[idx];
+}
+
+export function useStudyReminder(streakDays = 0, streakAtRisk = false) {
   const [settings, setSettings] = useState<DailyReminderSettings>(() => getReminderSettings());
   const [permission, setPermission] = useState<NotificationPermission>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'default'
   );
-  const [dueBanner, setDueBanner] = useState(false);
+  const [dueBanner, setDueBanner] = useState<string | null>(null);
 
   const showReminderNotification = useCallback(async (title: string, body: string) => {
     if (typeof Notification === 'undefined') {
-      setDueBanner(true);
+      setDueBanner(body);
       return;
     }
     if (Notification.permission === 'granted') {
@@ -30,10 +61,10 @@ export function useStudyReminder() {
         }
         new Notification(title, { body, icon: '/pwa-192x192.png' });
       } catch {
-        setDueBanner(true);
+        setDueBanner(body);
       }
     } else {
-      setDueBanner(true);
+      setDueBanner(body);
     }
   }, []);
 
@@ -63,18 +94,16 @@ export function useStudyReminder() {
       const p = await Notification.requestPermission();
       setPermission(p);
     }
-    await showReminderNotification(
-      'Paper2CBT Study Reminder',
-      'Time for your daily mock test! Upload a PDF paper and sharpen your speed & accuracy.'
-    );
-  }, [showReminderNotification]);
+    const nudge = pickNudge(streakDays, streakAtRisk);
+    await showReminderNotification(nudge.title, nudge.body);
+  }, [showReminderNotification, streakDays, streakAtRisk]);
 
   useEffect(() => {
     if (!settings.enabled) return;
 
     const checkSchedule = () => {
       const now = new Date();
-      const today = now.toISOString().slice(0, 10);
+      const today = formatLocalDateKey(now);
       if (settings.lastNotifiedDate === today) return;
 
       const [hh, mm] = settings.timeHHMM.split(':').map((x) => parseInt(x, 10));
@@ -87,23 +116,21 @@ export function useStudyReminder() {
         const updated = { ...settings, lastNotifiedDate: today };
         setSettings(updated);
         saveReminderSettings(updated);
-        showReminderNotification(
-          'Daily Mock Test Reminder',
-          'Your scheduled study slot has started. Solve a quick PYQ or full mock test on Paper2CBT!'
-        );
+        const nudge = pickNudge(streakDays, streakAtRisk);
+        showReminderNotification(nudge.title, nudge.body);
       }
     };
 
     checkSchedule();
     const timer = window.setInterval(checkSchedule, 30000);
     return () => window.clearInterval(timer);
-  }, [settings, showReminderNotification]);
+  }, [settings, showReminderNotification, streakDays, streakAtRisk]);
 
   return {
     settings,
     permission,
     dueBanner,
-    dismissDueBanner: () => setDueBanner(false),
+    dismissDueBanner: () => setDueBanner(null),
     updateSettings,
     sendTestNotification,
   };

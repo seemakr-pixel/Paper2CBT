@@ -200,24 +200,25 @@ FIRST — NON-QUESTION PAGE FILTER (CRITICAL):
 - If it IS an answer key, solutions, cover, or instructions page: set pageType = "answer_key" (or "instructions" / "other") and return boxes = [].
 - If only the top portion has questions and the bottom portion starts an "ANSWER KEY" or "SOLUTIONS" section, return ONLY the actual questions and EXCLUDE the answer key/solutions section completely.
 
-SECOND — DETECT EVERY INDIVIDUAL QUESTION ON QUESTION PAGES (pageType = "questions"):
-1. ONE COMPLETE QUESTION PER BOX — NEVER SPLIT SUB-LISTS:
-   - Chronological, matching, and statement questions often have indented numbered items INSIDE them like:
-     "3. Arrange the following: 1. Chauri Chaura  2. Khilafat  3. Dandi March  4. Second Round Table  A) 2,1,3,4  B) 1,2,3,4  C) ... D) ..."
-     All of those numbered sub-items (1, 2, 3, 4 / I, II, III / Statement 1, 2), diagrams, AND all options (A)-(D) belong inside ONE SINGLE box for Question 3!
-   - NEVER merge two DIFFERENT numbered questions (e.g. Q.3 and Q.4) into one box.
-2. TIGHT BUT UNCLIPPED MARGINS:
-   - Include the question number on the left and the rightmost option/diagram edge on the right with modest padding, avoiding huge empty outer page margins so text stays large on mobile screens.
-   - Keep ymin and ymax tight around actual printed text/diagrams.
-3. LAYOUT AWARENESS:
+SECOND — DETECT EVERY SINGLE INDIVIDUAL QUESTION ON QUESTION PAGES (pageType = "questions"):
+1. STRICT 1-QUESTION-PER-BOX & ZERO SKIPPED QUESTIONS:
+   - Inspect top-to-bottom (and BOTH left and right columns if 2-column) so ZERO printed questions on this page are skipped or missed.
+   - NEVER put two DIFFERENT numbered questions (e.g. Q.14 and Q.15, or end of Section A + start of Section B) in the same box! Every numbered question MUST have its own separate box.
+   - NEVER split sub-lists inside a single question: chronological, statement, or matching questions often contain indented items like "1. ... 2. ... 3. ... 4. ..." or "Statement I / II" BEFORE options (A)-(D) or (1)-(4). All sub-items, diagrams, tables, AND all 4 options belong inside ONE SINGLE box for that question!
+2. NUMERIC OR LETTER OPTIONS:
+   - Include ALL options whether labeled (A)(B)(C)(D), A) B) C) D), (1)(2)(3)(4), or 1) 2) 3) 4), plus any figures/circuits/tables above or beside the question stem.
+3. MULTI-SECTION PAPERS & NUMBERING RESTARTS:
+   - Papers often divide into sections (e.g., "SECTION A: PHYSICS", "PART II: CHEMISTRY", "IQ"). Question numbering may continue (1..80) OR restart at Q.1 for a new section. Always detect every question regardless of numbering resets!
+   - If a Section/Subject heading sits directly above a question, put its concise name in sectionTitle; otherwise "".
+4. LAYOUT & TIGHT MARGINS:
    - Set column = "full" for single-column pages.
-   - Set column = "left" or "right" ONLY if the page truly has two side-by-side columns of questions. Read entire left column top-to-bottom first, then right column.
-4. CROSS-PAGE QUESTIONS:
-   - If the top of the page begins with leftover text, a diagram, or options belonging to the last question from the PREVIOUS page (no new question number at top), return that block with questionNumber = 0 and isContinuationFromPrevious = true. (Never mark a standalone Section heading or running page title as continuation!)
-   - If the last question at the bottom is incomplete (missing options or unfinished sentence), set continuesOnNextPage = true.
-5. SECTION / SUBJECT HEADINGS:
-   - If a new Section, Part, or Subject header (e.g. "Section A: History", "SECTION II - PHYSICS") sits directly above a question, set sectionTitle to its concise clean name; otherwise "".
-6. Ignore running page headers, page numbers, and footers.
+   - Set column = "left" or "right" ONLY if the page has two side-by-side columns of questions (even if a wide section banner sits at the top!). Read full left column top-to-bottom first, then right column.
+   - Keep ymin/xmin/ymax/xmax tight around actual text & diagrams with modest padding, trimming big empty margins so fonts stay big on mobile.
+5. CROSS-PAGE CONTINUATIONS:
+   - ONLY if the very top of the page starts mid-sentence or with leftover options (like C/D or 3/4) or a continuation diagram from the previous page's unfinished question (with NO new question number at top), return that fragment with questionNumber = 0 and isContinuationFromPrevious = true.
+   - NEVER mark a Section Heading, running coaching/test header ("Page 2", "Mock Test"), or Direction/Passage paragraph belonging to the first numbered question as isContinuationFromPrevious!
+   - If the last question at page bottom (or column bottom) is incomplete (missing options or unfinished stem), set continuesOnNextPage = true.
+6. Ignore running page headers, watermarks, page numbers, and footers.
 Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax).`;
 
       const response = await generateDetectionWithRetry(ai, cleanBase64, prompt);
@@ -279,15 +280,15 @@ Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax).`;
             )
             .map((item) => {
               const col = item.column === 'left' || item.column === 'right' ? item.column : 'full';
-              let xmin = Math.max(0, Math.round(item.xmin) - 16);
-              let xmax = Math.min(1000, Math.round(item.xmax) + 18);
-              const ymin = Math.max(0, Math.round(item.ymin) - 6);
-              const ymax = Math.min(1000, Math.round(item.ymax) + 8);
+              let xmin = Math.max(0, Math.round(item.xmin) - 12);
+              let xmax = Math.min(1000, Math.round(item.xmax) + 14);
+              const ymin = Math.max(0, Math.round(item.ymin) - 5);
+              const ymax = Math.min(1000, Math.round(item.ymax) + 6);
 
               if (col === 'left') {
-                xmax = Math.max(xmax, Math.min(505, Math.round(item.xmax) + 18));
+                xmax = Math.min(525, Math.max(xmax, Math.round(item.xmax) + 14));
               } else if (col === 'right') {
-                xmin = Math.min(xmin, Math.max(480, Math.round(item.xmin) - 16));
+                xmin = Math.max(465, Math.min(xmin, Math.round(item.xmin) - 12));
               }
 
               const cleanSection =

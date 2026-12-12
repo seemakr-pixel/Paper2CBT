@@ -5,14 +5,15 @@ import {
   Check,
   CheckCircle2,
   Flame,
+  Headphones,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  Shield,
   Sparkles,
   Trash2,
   Volume2,
-  VolumeX,
 } from 'lucide-react';
 import {
   createPlannerTask,
@@ -24,10 +25,20 @@ import {
 } from '../lib/plannerStore';
 import { formatDuration } from '../lib/scoring';
 import {
+  STUDY_SOUND_PRESETS,
+  StudyAudioEngine,
+  type StudySoundPreset,
+} from '../lib/studyAudio';
+import {
   awardDailyCheckInXP,
   awardFlashRecallXP,
   awardFocusSprintXP,
   awardPlannerTaskXP,
+  buyStreakFreezeWithXP,
+  formatLocalDateKey,
+  isStreakAtRisk,
+  MAX_STREAK_FREEZES,
+  STREAK_FREEZE_COST_XP,
   todayDateKey,
   type XPStats,
 } from '../lib/xpStore';
@@ -65,11 +76,12 @@ const MOODS = [
 ];
 
 const FOCUS_PRESETS_MIN = [15, 25, 45, 50];
+const VIBE_INTENTS = ['Zero-distraction MCQ sprint', 'Late Night PYQ Grind', 'Mistake Repair Drill'];
 
 function getTomorrowKey(): string {
   const d = new Date();
   d.setDate(d.getDate() + 1);
-  return d.toISOString().slice(0, 10);
+  return formatLocalDateKey(d);
 }
 
 export const PlannerView: React.FC<PlannerViewProps> = ({
@@ -98,15 +110,16 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
   const [warmupFlipped, setWarmupFlipped] = useState(false);
   const warmupDoneToday = xpStats.awardedNonTestKeys.includes(`recall_${todayKey}`);
 
-  // Focus Lock Pomodoro Timer + Optional Web Audio Ambient Noise
+  // Focus Lock Pomodoro Timer + Multi-Preset Study Sound Engine
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
   const [focusGoalLabel, setFocusGoalLabel] = useState('Zero-distraction MCQ sprint');
-  const [ambientOn, setAmbientOn] = useState(false);
+  const [soundPreset, setSoundPreset] = useState<StudySoundPreset>('off');
+  const [soundVolume, setSoundVolume] = useState(60);
+  const [alwaysPlaySound, setAlwaysPlaySound] = useState(true);
 
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const noiseNodeRef = useRef<AudioNode | null>(null);
+  const audioEngineRef = useRef<StudyAudioEngine | null>(null);
   const isFirstRenderRef = useRef(true);
   const onPlannerDataChangedRef = useRef(onPlannerDataChanged);
   onPlannerDataChangedRef.current = onPlannerDataChanged;
@@ -127,66 +140,29 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
     onPlannerDataChangedRef.current?.();
   }, [tasks]);
 
-  // Manage soft brown-noise study ambience using pure Web Audio API
+  // Manage pure Web Audio Study Vibes (Brown Noise, Rain Mood, Library Hum, Lo-Fi Chords)
   useEffect(() => {
-    if (!ambientOn || !timerRunning) {
-      if (noiseNodeRef.current) {
-        try {
-          noiseNodeRef.current.disconnect();
-        } catch {
-          // ignore
-        }
-        noiseNodeRef.current = null;
-      }
-      return;
+    if (!audioEngineRef.current) {
+      audioEngineRef.current = new StudyAudioEngine();
     }
-
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioCtx();
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => undefined);
-      }
-
-      const bufferSize = ctx.sampleRate * 2;
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const output = buffer.getChannelData(0);
-      let lastOut = 0;
-      for (let i = 0; i < bufferSize; i++) {
-        const white = Math.random() * 2 - 1;
-        output[i] = (lastOut + 0.02 * white) / 1.02;
-        lastOut = output[i];
-        output[i] *= 0.14;
-      }
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.loop = true;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 340;
-
-      source.connect(filter);
-      filter.connect(ctx.destination);
-      source.start();
-      noiseNodeRef.current = source;
-
-      return () => {
-        try {
-          source.stop();
-          source.disconnect();
-        } catch {
-          // ignore
-        }
-      };
-    } catch {
-      // Safe fallback if browser blocks Web Audio
+    const engine = audioEngineRef.current;
+    const shouldPlay = soundPreset !== 'off' && (alwaysPlaySound || timerRunning);
+    if (shouldPlay) {
+      engine.start(soundPreset, soundVolume / 100);
+    } else {
+      engine.stop();
     }
-  }, [ambientOn, timerRunning]);
+  }, [soundPreset, alwaysPlaySound, timerRunning]);
+
+  useEffect(() => {
+    audioEngineRef.current?.setVolume(soundVolume / 100);
+  }, [soundVolume]);
+
+  useEffect(() => {
+    return () => {
+      audioEngineRef.current?.stop();
+    };
+  }, []);
 
   // Countdown tick
   useEffect(() => {
@@ -292,6 +268,20 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
 
   const completionPct =
     dayTasks.length === 0 ? 0 : Math.round((completedTodayCount / dayTasks.length) * 100);
+  const streakAtRisk = isStreakAtRisk(xpStats);
+  const freezeSavedToday = xpStats.lastFreezeSavedDate === todayKey;
+
+  const handleEquipFreeze = () => {
+    const res = buyStreakFreezeWithXP();
+    if (res.ok) {
+      onXPChanged(
+        res.stats,
+        `Freeze Shield equipped (${res.stats.streakFreezes}/${MAX_STREAK_FREEZES})!`
+      );
+    } else if (res.reason) {
+      onXPChanged(res.stats, res.reason);
+    }
+  };
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
@@ -303,14 +293,22 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
             Daily Study Planner &amp; XP Zone
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Tick off your daily targets, run distraction-free focus sprints, and level up even on non-test days.
+            Tick off daily targets, lock in with custom ambient vibes, and guard your streak.
           </p>
         </div>
 
-        <div className="flex items-center gap-3 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300">
+        <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300">
           <span className="inline-flex items-center gap-1.5">
             <Flame className="w-4 h-4 text-orange-500" />
             <strong className="font-mono tabular-nums">{xpStats.streakDays}d</strong> Streak
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Shield className="w-4 h-4 text-sky-500" />
+            <strong className="font-mono tabular-nums">
+              {xpStats.streakFreezes}/{MAX_STREAK_FREEZES}
+            </strong>{' '}
+            Freeze Shields
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -321,6 +319,25 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Streak Oxygen Warning or Freeze Protection Notice */}
+      {freezeSavedToday && (
+        <div className="rounded-2xl border border-sky-200 dark:border-sky-900 bg-sky-50/80 dark:bg-sky-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-sky-900 dark:text-sky-200">
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <Shield className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            Freeze Shield activated automatically — your {xpStats.streakDays}d streak stayed alive! Complete 1 task today to extend it.
+          </span>
+        </div>
+      )}
+
+      {streakAtRisk && (
+        <div className="rounded-2xl border border-orange-200 dark:border-orange-900 bg-orange-50/80 dark:bg-orange-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-orange-950 dark:text-orange-200">
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <Flame className="w-4 h-4 text-orange-500 shrink-0" />
+            Streak on Oxygen ({xpStats.streakDays}d)! Tap your Daily Vibe below or finish 1 task to lock today in.
+          </span>
+        </div>
+      )}
 
       {/* Main 12-Col Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -542,24 +559,37 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
             </div>
           </section>
 
-          {/* 2. Focus Lock Pomodoro Sprint */}
+          {/* 2. Focus Lock Pomodoro + Live Study Vibes Engine */}
           <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-                Focus Lock Timer
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Headphones className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                Focus Lock &amp; Study Vibes
               </h2>
               <button
                 type="button"
-                onClick={() => setAmbientOn((a) => !a)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                  ambientOn
-                    ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                }`}
+                onClick={() => setAlwaysPlaySound((v) => !v)}
+                className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
               >
-                {ambientOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                {ambientOn ? 'Brown Noise On' : 'Focus Sound'}
+                {alwaysPlaySound ? 'Audio: Continuous' : 'Audio: Timer Only'}
               </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {VIBE_INTENTS.map((intent) => (
+                <button
+                  key={intent}
+                  type="button"
+                  onClick={() => setFocusGoalLabel(intent)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                    focusGoalLabel === intent
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-blue-400'
+                  }`}
+                >
+                  {intent}
+                </button>
+              ))}
             </div>
 
             <input
@@ -571,7 +601,7 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
             />
 
-            <div className="text-center py-2 space-y-1">
+            <div className="text-center py-1.5 space-y-1">
               <p className="text-4xl font-extrabold font-mono text-slate-900 dark:text-white tabular-nums tracking-tight">
                 {formatDuration(secondsLeft)}
               </p>
@@ -599,6 +629,59 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
                   {m}m
                 </button>
               ))}
+            </div>
+
+            {/* Study Soundscape Selector + Volume */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-500" />
+                  Soundscape
+                </span>
+                <span className="font-mono tabular-nums">Volume: {soundVolume}%</span>
+              </div>
+
+              <div className="grid grid-cols-5 gap-1">
+                {STUDY_SOUND_PRESETS.map((preset) => {
+                  const active = soundPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.tagline}
+                      onClick={() => setSoundPreset(preset.id)}
+                      className={`py-1.5 px-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer truncate ${
+                        active
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                      }`}
+                    >
+                      {preset.id === 'off'
+                        ? 'Off'
+                        : preset.id === 'brown'
+                          ? 'Brown'
+                          : preset.id === 'rain'
+                            ? 'Rain'
+                            : preset.id === 'library'
+                              ? 'Library'
+                              : 'Lo-Fi'}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {soundPreset !== 'off' && (
+                <input
+                  type="range"
+                  aria-label="Study sound volume"
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={soundVolume}
+                  onChange={(e) => setSoundVolume(Number(e.target.value))}
+                  className="w-full accent-emerald-600 cursor-pointer"
+                />
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -633,6 +716,32 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
                 <RotateCcw className="w-4 h-4" />
               </button>
             </div>
+          </section>
+
+          {/* 2b. Streak Freeze Shield Armour */}
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Shield className="w-4 h-4 text-sky-500" />
+                Streak Freeze Shield
+              </h2>
+              <span className="font-mono text-xs font-extrabold text-sky-600 dark:text-sky-400 tabular-nums">
+                {xpStats.streakFreezes}/{MAX_STREAK_FREEZES} Ready
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Automatically saves your streak if you miss 1 day! Earn a free shield every 5-day streak or equip one below.
+            </p>
+            <button
+              type="button"
+              disabled={xpStats.streakFreezes >= MAX_STREAK_FREEZES}
+              onClick={handleEquipFreeze}
+              className="w-full py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs font-bold text-sky-800 dark:text-sky-300 hover:border-sky-500 disabled:opacity-50 cursor-pointer"
+            >
+              {xpStats.streakFreezes >= MAX_STREAK_FREEZES
+                ? `Max Shields Equipped (${MAX_STREAK_FREEZES}/${MAX_STREAK_FREEZES})`
+                : `Equip +1 Freeze Shield (${STREAK_FREEZE_COST_XP} XP)`}
+            </button>
           </section>
 
           {/* 3. Daily 30-Second Brain Warmup */}

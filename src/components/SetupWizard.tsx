@@ -37,6 +37,8 @@ import { AnimatedQuoteDeck } from './AnimatedQuoteDeck';
 
 interface SetupWizardProps {
   streakDays?: number;
+  streakAtRisk?: boolean;
+  streakFreezes?: number;
   rankLevel?: number;
   unlockedBadgesCount?: number;
   activeDraft?: ActiveExamDraft | null;
@@ -61,6 +63,8 @@ interface DraftCropPart {
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({
   streakDays = 0,
+  streakAtRisk = false,
+  streakFreezes = 0,
   rankLevel = 1,
   unlockedBadgesCount = 0,
   activeDraft = null,
@@ -76,6 +80,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   // Step 1: Test configuration options FIRST
   const [testTitle, setTestTitle] = useState('Mock Test #1');
   const [totalQuestions, setTotalQuestions] = useState(30);
+  const [hasCustomQuestionCount, setHasCustomQuestionCount] = useState(false);
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [marksCorrect, setMarksCorrect] = useState(4);
   const [marksNegative, setMarksNegative] = useState(1);
@@ -127,6 +132,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
 
   const applyPreset = (p: (typeof PRESETS)[number]) => {
     setTotalQuestions(p.totalQuestions);
+    setHasCustomQuestionCount(true);
     setDurationMinutes(p.durationMinutes);
     setMarksCorrect(p.marksCorrect);
     setMarksNegative(p.marksNegative);
@@ -160,6 +166,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       );
       setPages(result.pages);
       setSlides(result.slides);
+      if (!hasCustomQuestionCount && result.slides.length > 0) {
+        setTotalQuestions(result.slides.length);
+      }
       setStitchedCount(result.stitchedCount);
       setSkippedPages(result.skippedNonQuestionPages);
       setDetectedAnswerKey(result.detectedAnswerKey);
@@ -512,9 +521,15 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
               <button
                 type="button"
                 onClick={onOpenPlanner}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer whitespace-nowrap active:scale-[0.97] transition-transform"
+                className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap active:scale-[0.97] transition-transform ${
+                  streakAtRisk
+                    ? 'border-orange-300 dark:border-orange-800 bg-orange-50/80 dark:bg-orange-950/35 text-orange-800 dark:text-orange-300 hover:border-orange-500'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-blue-500'
+                }`}
               >
-                {streakDays}d Streak · Planner
+                {streakAtRisk
+                  ? `${streakDays}d Streak at Risk · Lock Today`
+                  : `${streakDays}d Streak · ${streakFreezes} Shield · Planner`}
               </button>
             )}
             {onOpenBadges && (
@@ -644,7 +659,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 min={1}
                 max={300}
                 value={totalQuestions}
-                onChange={(e) => setTotalQuestions(Math.max(1, Math.min(300, Number(e.target.value) || 1)))}
+                onChange={(e) => {
+                  setHasCustomQuestionCount(true);
+                  setTotalQuestions(Math.max(1, Math.min(300, Number(e.target.value) || 1)));
+                }}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <p className="text-xs text-slate-500 dark:text-slate-400">

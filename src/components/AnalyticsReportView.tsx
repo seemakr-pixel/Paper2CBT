@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
   Award,
@@ -8,15 +9,20 @@ import {
   Clock,
   Download,
   Eye,
+  EyeOff,
+  Flame,
   Layers,
   MinusCircle,
   RotateCcw,
+  Share2,
+  Sparkles,
   Trophy,
   XCircle,
 } from 'lucide-react';
 import { XPCelebrationModal } from './XPCelebrationModal';
 import { computeAnalytics, formatDuration } from '../lib/scoring';
-import type { QuestionSlide, TestAttemptRecord } from '../types';
+import { awardRevengeRedemptionXP, type XPStats } from '../lib/xpStore';
+import type { AnswerOption, QuestionSlide, TestAttemptRecord } from '../types';
 
 interface AnalyticsReportViewProps {
   attempt: TestAttemptRecord;
@@ -25,6 +31,8 @@ interface AnalyticsReportViewProps {
   celebrationXp?: number | null;
   totalXp?: number;
   streakDays?: number;
+  awardedNonTestKeys?: string[];
+  onXPChanged?: (next: XPStats, msg?: string) => void;
   onDismissCelebration?: () => void;
   onBack: () => void;
   onEnterAnswerKey: () => void;
@@ -33,6 +41,8 @@ interface AnalyticsReportViewProps {
   onSignIn: () => void;
 }
 
+const OPTIONS: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+
 export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   attempt,
   slides,
@@ -40,6 +50,8 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   celebrationXp = null,
   totalXp = 0,
   streakDays = 1,
+  awardedNonTestKeys = [],
+  onXPChanged,
   onDismissCelebration,
   onBack,
   onEnterAnswerKey,
@@ -47,6 +59,7 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   onPublishLeaderboard,
   onSignIn,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [filter, setFilter] = useState<'all' | 'correct' | 'wrong' | 'unattempted'>('all');
   const [sectionFilter, setSectionFilter] = useState<string>('all');
   const [selectedSlideIdx, setSelectedSlideIdx] = useState<number | null>(null);
@@ -55,6 +68,11 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   const [publishMessage, setPublishMessage] = useState('');
   const [deckMode, setDeckMode] = useState<'wrong' | 'unattempted' | 'both'>('wrong');
   const [deckPos, setDeckPos] = useState(0);
+  const [revengeHideKey, setRevengeHideKey] = useState(true);
+  const [revengePicks, setRevengePicks] = useState<Record<number, AnswerOption>>({});
+  const [redeemedLocalQs, setRedeemedLocalQs] = useState<Record<number, boolean>>({});
+  const [lastAuraBanner, setLastAuraBanner] = useState<string | null>(null);
+  const [sharingWrapped, setSharingWrapped] = useState(false);
 
   const sections = attempt.sections && attempt.sections.length > 0 ? attempt.sections : [];
 
@@ -155,6 +173,233 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   const safeDeckPos = reviewDeckRows.length > 0 ? Math.min(deckPos, reviewDeckRows.length - 1) : 0;
   const activeDeckRow = reviewDeckRows[safeDeckPos] || null;
   const activeDeckSlide = activeDeckRow ? slides[activeDeckRow.questionNumber - 1] : undefined;
+
+  // Dynamic "Cooked vs Locked In" Exam Wrapped Verdict from real metrics
+  const wrappedVerdict = useMemo(() => {
+    const scorePct =
+      analytics.maxScore > 0 ? Math.round((analytics.score / analytics.maxScore) * 100) : 0;
+    const acc = analytics.accuracyPercent;
+    const avgSec = analytics.avgTimeSec;
+    const attemptRatio =
+      attempt.totalQuestions > 0 ? analytics.attemptedCount / attempt.totalQuestions : 0;
+
+    let eraLabel = 'Comeback Loading';
+    let tone: 'emerald' | 'blue' | 'amber' | 'rose' = 'blue';
+    let roasts: string[] = [];
+
+    if (acc >= 85 && scorePct >= 70) {
+      eraLabel = 'Locked In Era';
+      tone = 'emerald';
+    } else if (avgSec > 0 && avgSec <= 40 && acc >= 70) {
+      eraLabel = 'Speed Demon';
+      tone = 'blue';
+    } else if (scorePct >= 75) {
+      eraLabel = 'Clutch Topper';
+      tone = 'emerald';
+    } else if (
+      analytics.negativeDeduction > 0 &&
+      analytics.wrongCount >= Math.max(4, Math.round(analytics.correctCount * 0.45))
+    ) {
+      eraLabel = 'Overthinking / Tukka Trap';
+      tone = 'amber';
+    } else if (acc < 45 || scorePct < 25) {
+      eraLabel = 'Cooked · Time to Lock In';
+      tone = 'rose';
+    } else if (attemptRatio < 0.45) {
+      eraLabel = 'Too Safe · Push Speed';
+      tone = 'amber';
+    }
+
+    if (analytics.negativeDeduction > 0) {
+      roasts.push(`Negative tax ate -${analytics.negativeDeduction} marks from wrong picks.`);
+    } else if (analytics.wrongCount === 0 && analytics.correctCount > 0) {
+      roasts.push('Zero negative marks! Sniper accuracy unlocked.');
+    }
+
+    if (bestSection) {
+      roasts.push(`MVP section: ${bestSection.name} (${bestSection.accuracy}% acc).`);
+    } else if (analytics.slowestQuestionNumber && analytics.slowestQuestionSec >= 90) {
+      roasts.push(
+        `Time bandit alert: Q.${analytics.slowestQuestionNumber} took ${analytics.slowestQuestionSec}s alone.`
+      );
+    }
+
+    if (roasts.length === 0) {
+      roasts.push('Review wrong slides in the Redemption Deck below to turn losses into +XP.');
+    }
+
+    return {
+      eraLabel,
+      tone,
+      scorePct,
+      oneLiner: roasts.join(' '),
+    };
+  }, [analytics, attempt.totalQuestions, bestSection]);
+
+  const redeemedTotalCount = useMemo(() => {
+    let count = 0;
+    for (const r of analytics.rows) {
+      if (r.outcome !== 'wrong' && r.outcome !== 'unattempted') continue;
+      const key = `revenge_${attempt.id}_${r.questionNumber}`;
+      if (redeemedLocalQs[r.questionNumber] || awardedNonTestKeys.includes(key)) {
+        count++;
+      }
+    }
+    return count;
+  }, [analytics.rows, attempt.id, awardedNonTestKeys, redeemedLocalQs]);
+
+  const isQuestionRedeemed = (qNum: number) =>
+    Boolean(redeemedLocalQs[qNum]) ||
+    awardedNonTestKeys.includes(`revenge_${attempt.id}_${qNum}`);
+
+  const handleRevengeOptionPick = (qNum: number, picked: AnswerOption, correctKey: AnswerOption) => {
+    setRevengePicks((prev) => ({ ...prev, [qNum]: picked }));
+    if (correctKey && picked === correctKey) {
+      setRedeemedLocalQs((prev) => ({ ...prev, [qNum]: true }));
+      const { earnedXp, stats } = awardRevengeRedemptionXP(attempt.id, qNum);
+      setLastAuraBanner(
+        earnedXp > 0
+          ? `Q.${qNum} Redeemed! Aura +100 · +${earnedXp} XP`
+          : `Q.${qNum} Locked cleanly!`
+      );
+      if (onXPChanged && earnedXp > 0) {
+        onXPChanged(stats, `Q.${qNum} redeemed! +${earnedXp} XP earned!`);
+      }
+    } else {
+      setLastAuraBanner(null);
+    }
+  };
+
+  const handleDownloadOrShareWrapped = async () => {
+    setSharingWrapped(true);
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1080;
+      canvas.height = 1350;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const bg = ctx.createLinearGradient(0, 0, 1080, 1350);
+      bg.addColorStop(0, '#0B1120');
+      bg.addColorStop(0.55, '#172554');
+      bg.addColorStop(1, '#0F172A');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 1080, 1350);
+
+      // Clean geometric backdrop accents
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.14)';
+      ctx.beginPath();
+      ctx.arc(920, 180, 290, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.12)';
+      ctx.beginPath();
+      ctx.arc(160, 1180, 260, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#93C5FD';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText('PAPER2CBT · EXAM WRAPPED', 76, 104);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 52px sans-serif';
+      ctx.fillText(attempt.testTitle.slice(0, 28), 76, 182);
+
+      // Verdict headline box
+      const verdictColor =
+        wrappedVerdict.tone === 'emerald'
+          ? '#10B981'
+          : wrappedVerdict.tone === 'rose'
+            ? '#F43F5E'
+            : wrappedVerdict.tone === 'amber'
+              ? '#F59E0B'
+              : '#3B82F6';
+
+      ctx.fillStyle = 'rgba(255,255,255,0.07)';
+      ctx.fillRect(76, 238, 928, 220);
+      ctx.fillStyle = verdictColor;
+      ctx.fillRect(76, 238, 928, 10);
+
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText('VERDICT', 112, 296);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 64px sans-serif';
+      ctx.fillText(wrappedVerdict.eraLabel, 112, 376);
+
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '24px sans-serif';
+      ctx.fillText(wrappedVerdict.oneLiner.slice(0, 62), 112, 424);
+
+      // 2x2 Stat Grid
+      const drawStatTile = (x: number, y: number, label: string, val: string, color: string) => {
+        ctx.fillStyle = 'rgba(255,255,255,0.06)';
+        ctx.fillRect(x, y, 446, 230);
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = 'bold 24px sans-serif';
+        ctx.fillText(label, x + 36, y + 66);
+        ctx.fillStyle = color;
+        ctx.font = 'bold 74px monospace';
+        ctx.fillText(val, x + 36, y + 162);
+      };
+
+      drawStatTile(76, 500, 'NET SCORE', `${analytics.score}/${analytics.maxScore}`, '#FFFFFF');
+      drawStatTile(558, 500, 'ACCURACY', `${analytics.accuracyPercent}%`, '#34D399');
+      drawStatTile(76, 762, 'TOTAL TIME', formatDuration(analytics.totalTimeSec), '#FBBF24');
+      drawStatTile(558, 762, 'ACTIVE STREAK', `${streakDays} DAYS`, '#FB923C');
+
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = 'bold 30px sans-serif';
+      ctx.fillText(
+        `${analytics.correctCount} Right   ·   ${analytics.wrongCount} Wrong   ·   ${analytics.unattemptedCount} Left`,
+        76,
+        1088
+      );
+
+      if (bestSection) {
+        ctx.fillStyle = '#93C5FD';
+        ctx.font = '28px sans-serif';
+        ctx.fillText(`Strongest Section: ${bestSection.name} (${bestSection.accuracy}%)`, 76, 1146);
+      }
+
+      ctx.fillStyle = '#64748B';
+      ctx.font = '24px sans-serif';
+      ctx.fillText(
+        `${new Date(attempt.createdAtMs).toLocaleDateString()}  ·  Paper2CBT`,
+        76,
+        1268
+      );
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      const safeName = `${attempt.testTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}_wrapped.png`;
+
+      if (blob && navigator.share) {
+        const file = new File([blob], safeName, { type: 'image/png' });
+        const canShareFile =
+          typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
+        if (canShareFile) {
+          await navigator.share({
+            title: `${attempt.testTitle} — Paper2CBT Wrapped`,
+            text: `Verdict: ${wrappedVerdict.eraLabel} · Score ${analytics.score}/${analytics.maxScore} (${analytics.accuracyPercent}% acc)`,
+            files: [file],
+          });
+          return;
+        }
+      }
+
+      const link = document.createElement('a');
+      link.download = safeName;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    } catch {
+      // Fallback safely if share sheet cancelled
+    } finally {
+      setSharingWrapped(false);
+    }
+  };
 
   const handlePublish = async () => {
     setPublishing(true);
@@ -378,6 +623,56 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
         </div>
       </div>
 
+      {/* Exam Wrapped Verdict Card ("Cooked vs Locked In") */}
+      {attempt.status === 'completed' && (
+        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-blue-950 text-white p-5 sm:p-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="space-y-2 max-w-2xl">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-blue-300">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                <span>Exam Wrapped Verdict</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-slate-300 tabular-nums">
+                  {wrappedVerdict.scorePct}% score
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-orange-300 tabular-nums">
+                  {streakDays}d streak
+                </span>
+              </div>
+              <h2
+                className={`text-xl sm:text-2xl font-extrabold tracking-tight ${
+                  wrappedVerdict.tone === 'emerald'
+                    ? 'text-emerald-300'
+                    : wrappedVerdict.tone === 'rose'
+                      ? 'text-rose-300'
+                      : wrappedVerdict.tone === 'amber'
+                        ? 'text-amber-300'
+                        : 'text-blue-300'
+                }`}
+              >
+                {wrappedVerdict.eraLabel}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                {wrappedVerdict.oneLiner}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={sharingWrapped}
+                onClick={handleDownloadOrShareWrapped}
+                className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-slate-900 text-xs sm:text-sm font-extrabold hover:bg-blue-50 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Share2 className="w-4 h-4 text-blue-600" />
+                {sharingWrapped ? 'Generating Card...' : 'Share Wrapped Card'}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Section-Wise Detailed Breakdown (Shown whenever test has sections) */}
       {sectionStats.length > 0 && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
@@ -541,99 +836,190 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
         </div>
       </div>
 
-      {/* Mistakes & Skipped Questions Swipe Review Deck */}
+      {/* Redemption / Revenge Interactive Review Deck */}
       {attempt.status === 'completed' &&
         slides.length > 0 &&
         (analytics.wrongCount > 0 || analytics.unattemptedCount > 0) && (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                  Mistakes Review Deck
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-orange-500" />
+                  Redemption / Revenge Deck
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Review wrong or skipped slides one by one without scrolling the full table.
+                  Re-solve missed questions blind to claim Aura +100 &amp; +2 XP each ·{' '}
+                  <strong className="font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {redeemedTotalCount}/{analytics.wrongCount + analytics.unattemptedCount} Redeemed
+                  </strong>
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold">
-                {(
-                  [
-                    { id: 'wrong', label: `Wrong (${analytics.wrongCount})` },
-                    { id: 'unattempted', label: `Skipped (${analytics.unattemptedCount})` },
-                    {
-                      id: 'both',
-                      label: `All (${analytics.wrongCount + analytics.unattemptedCount})`,
-                    },
-                  ] as const
-                ).map((tab) => {
-                  const activeMode =
-                    deckMode === 'wrong' && analytics.wrongCount === 0 && analytics.unattemptedCount > 0
-                      ? 'unattempted'
-                      : deckMode;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => {
-                        setDeckMode(tab.id);
-                        setDeckPos(0);
-                      }}
-                      className={`px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer transition-colors ${
-                        activeMode === tab.id
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRevengeHideKey((h) => !h)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer"
+                >
+                  {revengeHideKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {revengeHideKey ? 'Key Hidden (Blind Try)' : 'Key Visible'}
+                </button>
+
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold">
+                  {(
+                    [
+                      { id: 'wrong', label: `Wrong (${analytics.wrongCount})` },
+                      { id: 'unattempted', label: `Skipped (${analytics.unattemptedCount})` },
+                      {
+                        id: 'both',
+                        label: `All (${analytics.wrongCount + analytics.unattemptedCount})`,
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const activeMode =
+                      deckMode === 'wrong' && analytics.wrongCount === 0 && analytics.unattemptedCount > 0
+                        ? 'unattempted'
+                        : deckMode;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setDeckMode(tab.id);
+                          setDeckPos(0);
+                          setLastAuraBanner(null);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer transition-colors ${
+                          activeMode === tab.id
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
             {activeDeckRow ? (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 px-4 py-2.5 text-xs sm:text-sm">
-                  <div className="flex flex-wrap items-center gap-3 font-mono">
-                    <span className="font-extrabold text-slate-900 dark:text-white">
-                      Q.{activeDeckRow.questionNumber}
-                    </span>
-                    <span className="text-rose-600 dark:text-rose-400 font-bold">
-                      Yours: {activeDeckRow.selected || 'Skipped'}
-                    </span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                      Key: {activeDeckRow.correct || '—'}
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-                      Time: {activeDeckRow.timeSec}s
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                    {safeDeckPos + 1} / {reviewDeckRows.length}
-                  </span>
-                </div>
+                {(() => {
+                  const qNum = activeDeckRow.questionNumber;
+                  const qRedeemed = isQuestionRedeemed(qNum);
+                  const pickedOpt = revengePicks[qNum] || '';
+                  const showAnswerKey = !revengeHideKey || qRedeemed;
 
-                {activeDeckSlide ? (
-                  <div className="rounded-xl bg-white border border-slate-200 dark:border-slate-700 p-3 max-h-[380px] overflow-auto">
-                    <img
-                      src={activeDeckSlide.imageDataUrl}
-                      alt={`Review Question ${activeDeckRow.questionNumber}`}
-                      referrerPolicy="no-referrer"
-                      className="max-w-full max-h-[340px] object-contain mx-auto"
-                    />
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500 py-4 text-center">
-                    Slide image unavailable on this device.
-                  </p>
-                )}
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 px-4 py-2.5 text-xs sm:text-sm">
+                        <div className="flex flex-wrap items-center gap-3 font-mono">
+                          <span className="font-extrabold text-slate-900 dark:text-white">
+                            Q.{qNum}
+                          </span>
+                          <span className="text-rose-600 dark:text-rose-400 font-bold">
+                            First Try: {activeDeckRow.selected || 'Skipped'}
+                          </span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                            Key: {showAnswerKey ? activeDeckRow.correct || '—' : 'Hidden'}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                            {activeDeckRow.timeSec}s
+                          </span>
+                          {qRedeemed && (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Redeemed
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                          {safeDeckPos + 1} / {reviewDeckRows.length}
+                        </span>
+                      </div>
+
+                      {activeDeckSlide ? (
+                        <div className="rounded-xl bg-white border border-slate-200 dark:border-slate-700 p-3 max-h-[380px] overflow-auto">
+                          <img
+                            src={activeDeckSlide.imageDataUrl}
+                            alt={`Review Question ${qNum}`}
+                            referrerPolicy="no-referrer"
+                            className="max-w-full max-h-[340px] object-contain mx-auto"
+                          />
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500 py-4 text-center">
+                          Slide image unavailable on this device.
+                        </p>
+                      )}
+
+                      {/* Quick Re-Attempt Bar */}
+                      {activeDeckRow.correct && (
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              Re-attempt this question to claim +2 XP:
+                            </span>
+                            {lastAuraBanner && qRedeemed && (
+                              <motion.span
+                                initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.9 }}
+                                animate={{ opacity: 1, scale: 1 }}
+                                className="font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {lastAuraBanner}
+                              </motion.span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-2">
+                            {OPTIONS.map((opt) => {
+                              const isPicked = pickedOpt === opt;
+                              const isCorrectOpt = opt === activeDeckRow.correct;
+                              let btnClass =
+                                'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-blue-500';
+                              if (isPicked && isCorrectOpt) {
+                                btnClass = 'border-emerald-600 bg-emerald-600 text-white';
+                              } else if (isPicked && !isCorrectOpt) {
+                                btnClass = 'border-rose-500 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300';
+                              } else if (qRedeemed && isCorrectOpt) {
+                                btnClass = 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300';
+                              }
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() =>
+                                    handleRevengeOptionPick(qNum, opt, activeDeckRow.correct)
+                                  }
+                                  className={`min-h-[42px] rounded-xl border text-xs sm:text-sm font-mono font-extrabold transition-colors cursor-pointer ${btnClass}`}
+                                >
+                                  Option {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {pickedOpt && pickedOpt !== activeDeckRow.correct && !qRedeemed && (
+                            <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                              Not {pickedOpt} — eliminate another option or tap &ldquo;Key Hidden&rdquo; to reveal.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
                     disabled={safeDeckPos === 0}
-                    onClick={() => setDeckPos((p) => Math.max(0, p - 1))}
+                    onClick={() => {
+                      setDeckPos((p) => Math.max(0, p - 1));
+                      setLastAuraBanner(null);
+                    }}
                     className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" />
@@ -642,7 +1028,10 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
                   <button
                     type="button"
                     disabled={safeDeckPos >= reviewDeckRows.length - 1}
-                    onClick={() => setDeckPos((p) => Math.min(reviewDeckRows.length - 1, p + 1))}
+                    onClick={() => {
+                      setDeckPos((p) => Math.min(reviewDeckRows.length - 1, p + 1));
+                      setLastAuraBanner(null);
+                    }}
                     className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs sm:text-sm font-bold hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
                   >
                     Next Mistake

@@ -60,9 +60,11 @@ import {
   awardFinalAssessmentXP,
   computeRankTier,
   getXPStats,
+  isStreakAtRisk,
   mergeXPStatsFromCloud,
   reconcileXPFromAttempts,
   recordAttemptSubmissionXP,
+  todayDateKey,
   type XPStats,
 } from './lib/xpStore';
 import type {
@@ -146,6 +148,9 @@ function AppContent() {
     }
   }, [screen.mode, refreshSavedDraft]);
 
+  const streakAtRisk = isStreakAtRisk(xpStats);
+  const freezeNotifiedRef = useRef(false);
+
   const {
     settings: reminderSettings,
     permission: notificationPermission,
@@ -153,7 +158,7 @@ function AppContent() {
     dismissDueBanner,
     updateSettings: updateReminderSettings,
     sendTestNotification,
-  } = useStudyReminder();
+  } = useStudyReminder(xpStats.streakDays, streakAtRisk);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -161,6 +166,19 @@ function AppContent() {
       setToastMessage((cur) => (cur === msg ? null : cur));
     }, 4000);
   }, []);
+
+  useEffect(() => {
+    if (
+      !freezeNotifiedRef.current &&
+      xpStats.lastFreezeSavedDate &&
+      xpStats.lastFreezeSavedDate === todayDateKey()
+    ) {
+      freezeNotifiedRef.current = true;
+      showToast(
+        `Freeze Shield saved your ${xpStats.streakDays}d streak! Complete 1 task today to keep it going.`
+      );
+    }
+  }, [xpStats.lastFreezeSavedDate, xpStats.streakDays, showToast]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -228,11 +246,21 @@ function AppContent() {
     [authReady, user, isOnline, twoFactorPending, progressLoadedFromCloud]
   );
 
-  // Pull & merge XP + Daily Planner across devices
+  // Pull, merge & immediately persist pre-login XP + Daily Planner on sign-in
   useEffect(() => {
     if (!authReady || !user || !isOnline || twoFactorPending) return;
     let cancelled = false;
     (async () => {
+      const preLoginXp = getXPStats();
+      const preLoginTasks = loadPlannerTasks();
+      const preLoginMoods = loadAllDailyMoods();
+      const hasPreLoginProgress =
+        preLoginXp.totalXp > 0 ||
+        preLoginXp.questionsSolvedTotal > 0 ||
+        preLoginXp.streakDays > 0 ||
+        preLoginTasks.length > 0 ||
+        Object.keys(preLoginMoods).length > 0;
+
       try {
         const cloudProg = await fetchUserProgressFromCloud(user.uid);
         if (cancelled) return;
@@ -258,9 +286,36 @@ function AppContent() {
             parsedMoods = {};
           }
           const mergedXp = mergeXPStatsFromCloud(parsedXp);
-          mergePlannerStateFromCloud(parsedTasks, parsedMoods);
+          const mergedPlanner = mergePlannerStateFromCloud(parsedTasks, parsedMoods);
           setXpStats(mergedXp);
           setProgressSyncRev((r) => r + 1);
+
+          // Immediately push if local pre-login progress added anything to cloud
+          const mergedXpJson = JSON.stringify(mergedXp);
+          const mergedTasksJson = JSON.stringify(mergedPlanner.tasks);
+          const mergedMoodsJson = JSON.stringify(mergedPlanner.moods);
+          if (
+            mergedXpJson !== cloudProg.xpStatsJson ||
+            mergedTasksJson !== cloudProg.plannerTasksJson ||
+            mergedMoodsJson !== cloudProg.dailyMoodsJson
+          ) {
+            await saveUserProgressToCloud(user.uid, {
+              totalXp: mergedXp.totalXp,
+              streakDays: mergedXp.streakDays,
+              xpStatsJson: mergedXpJson,
+              plannerTasksJson: mergedTasksJson,
+              dailyMoodsJson: mergedMoodsJson,
+            }).catch(() => undefined);
+          }
+        } else if (hasPreLoginProgress) {
+          // Brand new account: immediately save pre-login progress to Firestore!
+          await saveUserProgressToCloud(user.uid, {
+            totalXp: preLoginXp.totalXp,
+            streakDays: preLoginXp.streakDays,
+            xpStatsJson: JSON.stringify(preLoginXp),
+            plannerTasksJson: JSON.stringify(preLoginTasks),
+            dailyMoodsJson: JSON.stringify(preLoginMoods),
+          }).catch(() => undefined);
         }
         setProgressLoadedFromCloud(true);
       } catch {
@@ -278,26 +333,35 @@ function AppContent() {
     }
   }, [xpStats, progressLoadedFromCloud, scheduleCloudProgressPush]);
 
-  // Load local + cloud attempts
+  // Load local + cloud attempts and migrate any pre-login ('local') tests into the user's account
   const refreshAttempts = useCallback(async () => {
     setAttemptsLoading(true);
     try {
       const localList = await getAllAttemptsLocally();
       if (authReady && user && isOnline && !twoFactorPending) {
-        for (const loc of localList) {
-          if (!loc.syncedToCloud) {
+        const myRelevantLocal = localList.filter(
+          (loc) => loc.ownerId === 'local' || loc.ownerId === user.uid
+        );
+        let migratedCount = 0;
+
+        for (let idx = 0; idx < myRelevantLocal.length; idx++) {
+          const loc = myRelevantLocal[idx];
+          if (!loc.syncedToCloud || loc.ownerId === 'local') {
             try {
               const owned: TestAttemptRecord = { ...loc, ownerId: user.uid, syncedToCloud: true };
               await saveTestAttemptToCloud(owned);
               await saveAttemptLocally(owned);
+              myRelevantLocal[idx] = owned;
+              if (loc.ownerId === 'local') migratedCount++;
             } catch {
-              // ignore individual sync issue
+              // ignore individual sync issue; remains queued locally
             }
           }
         }
+
         const cloudList = await fetchUserAttemptsFromCloud(user.uid);
         const byId = new Map<string, TestAttemptRecord>();
-        for (const item of localList) {
+        for (const item of myRelevantLocal) {
           byId.set(item.id, item);
         }
         for (const item of cloudList) {
@@ -305,6 +369,7 @@ function AppContent() {
           byId.set(item.id, {
             ...item,
             sections: existingLocal?.sections,
+            detectedAnswerKey: existingLocal?.detectedAnswerKey,
             publishedToLeaderboard: existingLocal?.publishedToLeaderboard ?? false,
           });
           await saveAttemptLocally(byId.get(item.id)!);
@@ -312,6 +377,9 @@ function AppContent() {
         const merged = Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
         setAttempts(merged);
         setXpStats(reconcileXPFromAttempts(merged));
+        if (migratedCount > 0) {
+          showToast(`Synced ${migratedCount} pre-login saved test(s) to your account!`);
+        }
       } else {
         setAttempts(localList);
         setXpStats(reconcileXPFromAttempts(localList));
@@ -321,7 +389,7 @@ function AppContent() {
     } finally {
       setAttemptsLoading(false);
     }
-  }, [authReady, user, isOnline, twoFactorPending]);
+  }, [authReady, user, isOnline, twoFactorPending, showToast]);
 
   const refreshLeaderboard = useCallback(async () => {
     if (!authReady || !user || !isOnline || twoFactorPending) {
@@ -607,7 +675,7 @@ function AppContent() {
       {dueBanner && (
         <div className="bg-blue-600 text-white px-4 py-2 text-xs sm:text-sm flex items-center justify-center gap-3">
           <Bell className="w-4 h-4 shrink-0" />
-          <span>Daily Study Reminder: Time to solve a mock test and boost your score!</span>
+          <span>{dueBanner}</span>
           <button
             type="button"
             onClick={dismissDueBanner}
@@ -654,6 +722,11 @@ function AppContent() {
             celebrationXp={celebrationXp}
             totalXp={xpStats.totalXp}
             streakDays={xpStats.streakDays}
+            awardedNonTestKeys={xpStats.awardedNonTestKeys}
+            onXPChanged={(next, msg) => {
+              setXpStats(next);
+              if (msg) showToast(msg);
+            }}
             onDismissCelebration={() => setCelebrationXp(null)}
             onBack={() => {
               setCelebrationXp(null);
@@ -676,6 +749,8 @@ function AppContent() {
             {activeTab === 'create' && (
               <SetupWizard
                 streakDays={xpStats.streakDays}
+                streakAtRisk={streakAtRisk}
+                streakFreezes={xpStats.streakFreezes}
                 rankLevel={rankTier.level}
                 unlockedBadgesCount={unlockedBadgesCount}
                 activeDraft={savedDraftState?.draft || null}
@@ -832,6 +907,10 @@ function AppContent() {
       <XPModal
         open={xpModalOpen}
         stats={xpStats}
+        onXPChanged={(next, msg) => {
+          setXpStats(next);
+          if (msg) showToast(msg);
+        }}
         onClose={() => setXpModalOpen(false)}
       />
 
