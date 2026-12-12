@@ -1,4 +1,10 @@
-import type { DailyReminderSettings, QuestionSlide, TestAttemptRecord } from '../types';
+import type {
+  AnswerOption,
+  DailyReminderSettings,
+  QuestionSlide,
+  TestAttemptRecord,
+  TestConfig,
+} from '../types';
 
 const DB_NAME = 'paper2cbt-offline-v1';
 const DB_VERSION = 1;
@@ -117,3 +123,63 @@ export function getReminderSettings(): DailyReminderSettings {
 export function saveReminderSettings(settings: DailyReminderSettings): void {
   localStorage.setItem(REMINDER_KEY, JSON.stringify(settings));
 }
+
+const ACTIVE_DRAFT_KEY = 'paper2cbt_active_draft_v1';
+const ACTIVE_DRAFT_SLIDES_ID = '__active_exam_draft__';
+
+export interface ActiveExamDraft {
+  config: TestConfig;
+  currentIndex: number;
+  answers: AnswerOption[];
+  markedForReview: boolean[];
+  timePerQuestionSec: number[];
+  remainingSec: number;
+  savedAtMs: number;
+}
+
+export async function saveActiveExamDraft(
+  draft: ActiveExamDraft,
+  slides?: QuestionSlide[]
+): Promise<void> {
+  try {
+    localStorage.setItem(ACTIVE_DRAFT_KEY, JSON.stringify(draft));
+    if (slides && slides.length > 0) {
+      await saveSlidesLocally(ACTIVE_DRAFT_SLIDES_ID, slides);
+    }
+  } catch {
+    // ignore storage quota failure silently
+  }
+}
+
+export async function getActiveExamDraft(): Promise<{
+  draft: ActiveExamDraft;
+  slides: QuestionSlide[];
+} | null> {
+  try {
+    const raw = localStorage.getItem(ACTIVE_DRAFT_KEY);
+    if (!raw) return null;
+    const draft = JSON.parse(raw) as ActiveExamDraft;
+    if (!draft?.config || !Array.isArray(draft.answers)) return null;
+    const slides = await getSlidesLocally(ACTIVE_DRAFT_SLIDES_ID);
+    if (slides.length === 0) return null;
+    return { draft, slides };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearActiveExamDraft(): Promise<void> {
+  try {
+    localStorage.removeItem(ACTIVE_DRAFT_KEY);
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_SLIDES, 'readwrite');
+      tx.objectStore(STORE_SLIDES).delete(ACTIVE_DRAFT_SLIDES_ID);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
+

@@ -32,6 +32,7 @@ export interface TestConfig {
   marksCorrect: number;
   marksNegative: number;
   sections?: ExamSection[];
+  detectedAnswerKey?: AnswerOption[];
 }
 
 export interface TestAttemptRecord {
@@ -61,6 +62,7 @@ export interface TestAttemptRecord {
   updatedAtMs: number;
   syncedToCloud?: boolean;
   publishedToLeaderboard?: boolean;
+  detectedAnswerKey?: AnswerOption[];
 }
 
 export interface LeaderboardEntryRecord {

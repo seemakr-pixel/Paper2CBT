@@ -25,13 +25,23 @@ import {
   type RenderedPage,
 } from '../lib/pdfProcessor';
 import { pickFreshSessionQuotes, type QuoteDrop } from '../data/quotesAndDrops';
-import type { ExamSection, NormalizedBox, QuestionSlide, TestConfig } from '../types';
+import type { ActiveExamDraft } from '../lib/localStore';
+import type {
+  AnswerOption,
+  ExamSection,
+  NormalizedBox,
+  QuestionSlide,
+  TestConfig,
+} from '../types';
 import { AnimatedQuoteDeck } from './AnimatedQuoteDeck';
 
 interface SetupWizardProps {
   streakDays?: number;
   rankLevel?: number;
   unlockedBadgesCount?: number;
+  activeDraft?: ActiveExamDraft | null;
+  onResumeDraft?: () => void;
+  onDiscardDraft?: () => void;
   onOpenPlanner?: () => void;
   onOpenBadges?: () => void;
   onStartExam: (config: TestConfig, slides: QuestionSlide[]) => void;
@@ -53,6 +63,9 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   streakDays = 0,
   rankLevel = 1,
   unlockedBadgesCount = 0,
+  activeDraft = null,
+  onResumeDraft,
+  onDiscardDraft,
   onOpenPlanner,
   onOpenBadges,
   onStartExam,
@@ -67,7 +80,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [marksCorrect, setMarksCorrect] = useState(4);
   const [marksNegative, setMarksNegative] = useState(1);
 
-  // Step 2 & 3: PDF processing, cropped slides & smart detected sections
+  // Step 2 & 3: PDF processing, cropped slides & smart detected sections/key
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pdfFileName, setPdfFileName] = useState('');
   const [preferAI, setPreferAI] = useState(true);
@@ -82,8 +95,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [warningMessage, setWarningMessage] = useState('');
   const [stitchedCount, setStitchedCount] = useState(0);
+  const [skippedPages, setSkippedPages] = useState<number[]>([]);
   const [pages, setPages] = useState<RenderedPage[]>([]);
   const [slides, setSlides] = useState<QuestionSlide[]>([]);
+  const [detectedAnswerKey, setDetectedAnswerKey] = useState<AnswerOption[] | undefined>(undefined);
 
   // Detected Sections confirmation state
   const [sectionsEnabled, setSectionsEnabled] = useState(false);
@@ -126,6 +141,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     setErrorMessage('');
     setWarningMessage('');
     setStitchedCount(0);
+    setSkippedPages([]);
+    setDetectedAnswerKey(undefined);
     setPrepChecks({ water: false, dnd: false, breathe: false });
     setLoadingQuotes(pickFreshSessionQuotes('loading', 8));
     setPdfFileName(file.name);
@@ -144,6 +161,8 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       setPages(result.pages);
       setSlides(result.slides);
       setStitchedCount(result.stitchedCount);
+      setSkippedPages(result.skippedNonQuestionPages);
+      setDetectedAnswerKey(result.detectedAnswerKey);
 
       if (result.detectedSections.length >= 2) {
         setSections(result.detectedSections);
@@ -463,6 +482,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         marksCorrect: Math.max(0, marksCorrect),
         marksNegative: Math.max(0, marksNegative),
         ...(cleanSections.length > 0 ? { sections: cleanSections } : {}),
+        ...(detectedAnswerKey ? { detectedAnswerKey: detectedAnswerKey.slice(0, finalSlides.length) } : {}),
       },
       finalSlides
     );
@@ -509,6 +529,40 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Resume Unfinished Exam Draft Card */}
+      {activeDraft && onResumeDraft && (
+        <div className="rounded-2xl border border-blue-200 dark:border-blue-900 bg-blue-50/80 dark:bg-blue-950/35 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-sm font-bold text-blue-950 dark:text-blue-100 truncate">
+              Resume In-Progress Exam: {activeDraft.config.testTitle}
+            </p>
+            <p className="text-xs text-blue-700 dark:text-blue-300 font-mono tabular-nums">
+              {activeDraft.answers.filter(Boolean).length}/{activeDraft.answers.length} answered ·{' '}
+              {Math.max(1, Math.ceil(activeDraft.remainingSec / 60))}m left
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onDiscardDraft && (
+              <button
+                type="button"
+                onClick={onDiscardDraft}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl border border-blue-200 dark:border-blue-800 bg-white/80 dark:bg-slate-900 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 cursor-pointer"
+              >
+                Discard
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onResumeDraft}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs sm:text-sm font-bold hover:bg-blue-700 whitespace-nowrap cursor-pointer"
+            >
+              Resume Exam
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Clear 3-step indicator */}
       <div className="grid grid-cols-3 gap-2 sm:gap-3">
@@ -884,7 +938,12 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 {slides.length} Complete Question Slides Ready
               </h2>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                Sequential single-question slides ready{stitchedCount > 0 ? ` · ${stitchedCount} split cross-page question(s) stitched` : ''}.
+                Sequential single-question slides ready
+                {stitchedCount > 0 ? ` · ${stitchedCount} split cross-page question(s) stitched` : ''}
+                {skippedPages.length > 0
+                  ? ` · Ignored non-question/answer-key page(s): ${skippedPages.join(', ')}`
+                  : ''}
+                .
               </p>
             </div>
 
@@ -902,7 +961,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 onClick={launchExam}
                 className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700 transition-colors cursor-pointer"
               >
-                Start CBT Exam
+                Start Exam
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>

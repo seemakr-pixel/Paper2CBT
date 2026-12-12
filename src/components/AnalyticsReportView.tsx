@@ -3,11 +3,14 @@ import {
   ArrowLeft,
   Award,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Download,
   Eye,
   Layers,
   MinusCircle,
+  RotateCcw,
   Trophy,
   XCircle,
 } from 'lucide-react';
@@ -25,6 +28,7 @@ interface AnalyticsReportViewProps {
   onDismissCelebration?: () => void;
   onBack: () => void;
   onEnterAnswerKey: () => void;
+  onRetake?: () => void;
   onPublishLeaderboard: (attempt: TestAttemptRecord) => Promise<void>;
   onSignIn: () => void;
 }
@@ -39,6 +43,7 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   onDismissCelebration,
   onBack,
   onEnterAnswerKey,
+  onRetake,
   onPublishLeaderboard,
   onSignIn,
 }) => {
@@ -48,6 +53,8 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   const [hoveredQ, setHoveredQ] = useState<number | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [publishMessage, setPublishMessage] = useState('');
+  const [deckMode, setDeckMode] = useState<'wrong' | 'unattempted' | 'both'>('wrong');
+  const [deckPos, setDeckPos] = useState(0);
 
   const sections = attempt.sections && attempt.sections.length > 0 ? attempt.sections : [];
 
@@ -133,6 +140,22 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
     [analytics.rows]
   );
 
+  const reviewDeckRows = useMemo(() => {
+    const targetMode =
+      deckMode === 'wrong' && analytics.wrongCount === 0 && analytics.unattemptedCount > 0
+        ? 'unattempted'
+        : deckMode;
+    return analytics.rows.filter((r) => {
+      if (targetMode === 'wrong') return r.outcome === 'wrong';
+      if (targetMode === 'unattempted') return r.outcome === 'unattempted';
+      return r.outcome === 'wrong' || r.outcome === 'unattempted';
+    });
+  }, [analytics.rows, analytics.wrongCount, analytics.unattemptedCount, deckMode]);
+
+  const safeDeckPos = reviewDeckRows.length > 0 ? Math.min(deckPos, reviewDeckRows.length - 1) : 0;
+  const activeDeckRow = reviewDeckRows[safeDeckPos] || null;
+  const activeDeckSlide = activeDeckRow ? slides[activeDeckRow.questionNumber - 1] : undefined;
+
   const handlePublish = async () => {
     setPublishing(true);
     setPublishMessage('');
@@ -183,6 +206,16 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onRetake && slides.length > 0 && (
+            <button
+              type="button"
+              onClick={onRetake}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-blue-500 whitespace-nowrap cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              Retake
+            </button>
+          )}
           {attempt.status === 'completed' && (
             <button
               type="button"
@@ -507,6 +540,123 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Mistakes & Skipped Questions Swipe Review Deck */}
+      {attempt.status === 'completed' &&
+        slides.length > 0 &&
+        (analytics.wrongCount > 0 || analytics.unattemptedCount > 0) && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                  Mistakes Review Deck
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Review wrong or skipped slides one by one without scrolling the full table.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold">
+                {(
+                  [
+                    { id: 'wrong', label: `Wrong (${analytics.wrongCount})` },
+                    { id: 'unattempted', label: `Skipped (${analytics.unattemptedCount})` },
+                    {
+                      id: 'both',
+                      label: `All (${analytics.wrongCount + analytics.unattemptedCount})`,
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const activeMode =
+                    deckMode === 'wrong' && analytics.wrongCount === 0 && analytics.unattemptedCount > 0
+                      ? 'unattempted'
+                      : deckMode;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setDeckMode(tab.id);
+                        setDeckPos(0);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg whitespace-nowrap cursor-pointer transition-colors ${
+                        activeMode === tab.id
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {activeDeckRow ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 px-4 py-2.5 text-xs sm:text-sm">
+                  <div className="flex flex-wrap items-center gap-3 font-mono">
+                    <span className="font-extrabold text-slate-900 dark:text-white">
+                      Q.{activeDeckRow.questionNumber}
+                    </span>
+                    <span className="text-rose-600 dark:text-rose-400 font-bold">
+                      Yours: {activeDeckRow.selected || 'Skipped'}
+                    </span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                      Key: {activeDeckRow.correct || '—'}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                      Time: {activeDeckRow.timeSec}s
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                    {safeDeckPos + 1} / {reviewDeckRows.length}
+                  </span>
+                </div>
+
+                {activeDeckSlide ? (
+                  <div className="rounded-xl bg-white border border-slate-200 dark:border-slate-700 p-3 max-h-[380px] overflow-auto">
+                    <img
+                      src={activeDeckSlide.imageDataUrl}
+                      alt={`Review Question ${activeDeckRow.questionNumber}`}
+                      referrerPolicy="no-referrer"
+                      className="max-w-full max-h-[340px] object-contain mx-auto"
+                    />
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    Slide image unavailable on this device.
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={safeDeckPos === 0}
+                    onClick={() => setDeckPos((p) => Math.max(0, p - 1))}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    Prev Mistake
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeDeckPos >= reviewDeckRows.length - 1}
+                    onClick={() => setDeckPos((p) => Math.min(reviewDeckRows.length - 1, p + 1))}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs sm:text-sm font-bold hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    Next Mistake
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
+                No questions in this filter.
+              </p>
+            )}
+          </div>
+        )}
 
       {/* Question-by-Question Review Table */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">

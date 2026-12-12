@@ -7,6 +7,7 @@ import { AnswerKeyView } from './components/AnswerKeyView';
 import { AuthModal } from './components/AuthModal';
 import { CBTExamView } from './components/CBTExamView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ExamInstructionsView } from './components/ExamInstructionsView';
 import { LeaderboardView } from './components/LeaderboardView';
 import { Navbar, type AppTab } from './components/Navbar';
 import { PlannerView } from './components/PlannerView';
@@ -38,13 +39,16 @@ import { useStudyReminder } from './hooks/useStudyReminder';
 import { evaluateAllBadges } from './lib/badgeEngine';
 import { isDevice2FATrusted } from './lib/deviceSecurity';
 import {
+  clearActiveExamDraft,
   deleteAttemptLocally,
+  getActiveExamDraft,
   getAllAttemptsLocally,
   getSavedTheme,
   getSlidesLocally,
   saveAttemptLocally,
   saveSlidesLocally,
   setSavedTheme,
+  type ActiveExamDraft,
 } from './lib/localStore';
 import {
   loadAllDailyMoods,
@@ -74,7 +78,12 @@ import type {
 
 type ActiveScreen =
   | { mode: 'tabs' }
-  | { mode: 'exam'; config: TestConfig; slides: QuestionSlide[] }
+  | {
+      mode: 'exam';
+      config: TestConfig;
+      slides: QuestionSlide[];
+      initialDraft?: Partial<ActiveExamDraft>;
+    }
   | { mode: 'post_submit'; attempt: TestAttemptRecord; slides: QuestionSlide[] }
   | { mode: 'answer_key'; attempt: TestAttemptRecord; slides: QuestionSlide[] }
   | { mode: 'report'; attempt: TestAttemptRecord; slides: QuestionSlide[] };
@@ -117,6 +126,25 @@ function AppContent() {
   const progressPushTimerRef = useRef<number | null>(null);
   const [celebrationXp, setCelebrationXp] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [pendingExamPayload, setPendingExamPayload] = useState<{
+    config: TestConfig;
+    slides: QuestionSlide[];
+  } | null>(null);
+  const [savedDraftState, setSavedDraftState] = useState<{
+    draft: ActiveExamDraft;
+    slides: QuestionSlide[];
+  } | null>(null);
+
+  const refreshSavedDraft = useCallback(async () => {
+    const loaded = await getActiveExamDraft();
+    setSavedDraftState(loaded);
+  }, []);
+
+  useEffect(() => {
+    if (screen.mode === 'tabs') {
+      void refreshSavedDraft();
+    }
+  }, [screen.mode, refreshSavedDraft]);
 
   const {
     settings: reminderSettings,
@@ -336,7 +364,7 @@ function AppContent() {
 
   const handleStartExam = (config: TestConfig, slides: QuestionSlide[]) => {
     setCelebrationXp(null);
-    setScreen({ mode: 'exam', config, slides });
+    setPendingExamPayload({ config, slides });
   };
 
   const handleSubmitExam = async (payload: {
@@ -378,8 +406,13 @@ function AppContent() {
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
       syncedToCloud: false,
+      ...(config.detectedAnswerKey && config.detectedAnswerKey.some(Boolean)
+        ? { detectedAnswerKey: config.detectedAnswerKey }
+        : {}),
     };
 
+    await clearActiveExamDraft();
+    setSavedDraftState(null);
     await saveSlidesLocally(attemptId, slides);
     await saveAttemptLocally(record);
 
@@ -478,8 +511,7 @@ function AppContent() {
       return;
     }
     setCelebrationXp(null);
-    setScreen({
-      mode: 'exam',
+    setPendingExamPayload({
       config: {
         testTitle: attempt.testTitle,
         pdfFileName: attempt.pdfFileName,
@@ -539,6 +571,7 @@ function AppContent() {
       <CBTExamView
         config={screen.config}
         slides={screen.slides}
+        initialDraft={screen.initialDraft}
         theme={theme}
         onToggleTheme={toggleTheme}
         onSubmitExam={handleSubmitExam}
@@ -634,6 +667,7 @@ function AppContent() {
                 slides: screen.slides,
               })
             }
+            onRetake={() => handleRetake(screen.attempt)}
             onPublishLeaderboard={handlePublishLeaderboard}
             onSignIn={handleOpenSignIn}
           />
@@ -644,6 +678,21 @@ function AppContent() {
                 streakDays={xpStats.streakDays}
                 rankLevel={rankTier.level}
                 unlockedBadgesCount={unlockedBadgesCount}
+                activeDraft={savedDraftState?.draft || null}
+                onResumeDraft={() => {
+                  if (!savedDraftState) return;
+                  setScreen({
+                    mode: 'exam',
+                    config: savedDraftState.draft.config,
+                    slides: savedDraftState.slides,
+                    initialDraft: savedDraftState.draft,
+                  });
+                }}
+                onDiscardDraft={async () => {
+                  await clearActiveExamDraft();
+                  setSavedDraftState(null);
+                  showToast('Saved exam draft discarded.');
+                }}
                 onOpenPlanner={() => {
                   setActiveTab('planner');
                   setScreen({ mode: 'tabs' });
@@ -786,8 +835,20 @@ function AppContent() {
         onClose={() => setXpModalOpen(false)}
       />
 
+      {pendingExamPayload && (
+        <ExamInstructionsView
+          config={pendingExamPayload.config}
+          onBack={() => setPendingExamPayload(null)}
+          onStartExamNow={() => {
+            const payload = pendingExamPayload;
+            setPendingExamPayload(null);
+            setScreen({ mode: 'exam', config: payload.config, slides: payload.slides });
+          }}
+        />
+      )}
+
       {toastMessage && (
-        <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 text-xs sm:text-sm font-medium shadow-lg border border-slate-700">
+        <div className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto z-50 sm:max-w-sm rounded-xl bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 text-xs sm:text-sm font-medium shadow-lg border border-slate-700">
           {toastMessage}
         </div>
       )}

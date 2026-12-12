@@ -60,49 +60,61 @@ async function generateDetectionWithRetry(
   prompt: string
 ) {
   const responseSchema = {
-    type: Type.ARRAY,
-    items: {
-      type: Type.OBJECT,
-      properties: {
-        questionNumber: {
-          type: Type.INTEGER,
-          description: 'Printed question number, or 0 if continuation from previous page.',
-        },
-        ymin: {
-          type: Type.INTEGER,
-          description: 'Top coordinate in 0..1000 range.',
-        },
-        xmin: {
-          type: Type.INTEGER,
-          description: 'Left coordinate in 0..1000 range.',
-        },
-        ymax: {
-          type: Type.INTEGER,
-          description: 'Bottom coordinate in 0..1000 range.',
-        },
-        xmax: {
-          type: Type.INTEGER,
-          description: 'Right coordinate in 0..1000 range.',
-        },
-        column: {
-          type: Type.STRING,
-          description: 'One of "full", "left", or "right".',
-        },
-        isContinuationFromPrevious: {
-          type: Type.BOOLEAN,
-          description: 'True if this top-of-page fragment continues the previous page question.',
-        },
-        continuesOnNextPage: {
-          type: Type.BOOLEAN,
-          description: 'True if this question is incomplete at page bottom and continues on next page.',
-        },
-        sectionTitle: {
-          type: Type.STRING,
-          description: 'If a new Section, Part, or Subject heading (e.g., "IQ", "Physics", "Section B - Chemistry", "Mathematics") sits right above this question on this page, put its concise clean name here; otherwise "".',
+    type: Type.OBJECT,
+    properties: {
+      pageType: {
+        type: Type.STRING,
+        description:
+          'Classify the page: "questions" if it contains actual exam questions to solve, "answer_key" if it is an Answer Key / Solutions / Explanations table, "instructions" if it is cover/general instructions only, or "other".',
+      },
+      boxes: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            questionNumber: {
+              type: Type.INTEGER,
+              description: 'Printed question number, or 0 if continuation from previous page.',
+            },
+            ymin: {
+              type: Type.INTEGER,
+              description: 'Top coordinate in 0..1000 range.',
+            },
+            xmin: {
+              type: Type.INTEGER,
+              description: 'Left coordinate in 0..1000 range.',
+            },
+            ymax: {
+              type: Type.INTEGER,
+              description: 'Bottom coordinate in 0..1000 range.',
+            },
+            xmax: {
+              type: Type.INTEGER,
+              description: 'Right coordinate in 0..1000 range.',
+            },
+            column: {
+              type: Type.STRING,
+              description: 'One of "full", "left", or "right".',
+            },
+            isContinuationFromPrevious: {
+              type: Type.BOOLEAN,
+              description: 'True if this top-of-page fragment continues the previous page question.',
+            },
+            continuesOnNextPage: {
+              type: Type.BOOLEAN,
+              description: 'True if this question is incomplete at page bottom and continues on next page.',
+            },
+            sectionTitle: {
+              type: Type.STRING,
+              description:
+                'If a new Section, Part, or Subject heading (e.g., "IQ", "Physics", "Section B - Chemistry", "Mathematics") sits right above this question on this page, put its concise clean name here; otherwise "".',
+            },
+          },
+          required: ['questionNumber', 'ymin', 'xmin', 'ymax', 'xmax'],
         },
       },
-      required: ['questionNumber', 'ymin', 'xmin', 'ymax', 'xmax'],
     },
+    required: ['pageType', 'boxes'],
   };
 
   const parts = [
@@ -181,46 +193,77 @@ async function startServer() {
       const cleanBase64 = pageImageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, '');
       const ai = getGeminiClient();
 
-      const prompt = `You are analyzing page ${pageNumber ?? 1} of an exam question paper (JEE, NEET, SSC, UPSC, or school mock tests).
-Detect EVERY individual question or continuation fragment visible on this page.
+      const prompt = `You are analyzing page ${pageNumber ?? 1} of an exam question paper PDF (JEE, NEET, CBSE, SSC, UPSC, or mock tests).
 
-STRICT RULES:
-1. ONE COMPLETE QUESTION PER BOX:
-   - NEVER merge two DIFFERENT numbered questions (e.g. Q.69 and Q.70, or Q.77 and Q.78) into one box.
-   - EQUALLY IMPORTANT: NEVER split ONE single question into 2 or 3 boxes! A question's stem, statements/assertions (I, II, 1, 2), figure/diagram, and all its options (A)-(D) or (1)-(4) on this page MUST stay together in ONE single bounding box.
-2. NEVER clip the left or right sides: include the full question number on the left and the rightmost text, option, or diagram edge on the right with generous margin.
-3. Keep ymin and ymax tight around actual printed text/diagrams (avoid large blank whitespace margins at top/bottom).
-4. Layout awareness:
-   - Set column = "full" if questions span the full page width (single-column). For "full", xmin should be ~10-25 and xmax should be ~975-990.
-   - Set column = "left" or "right" ONLY if the page truly has two vertical columns of questions side-by-side. Read the entire "left" column top-to-bottom first, then the entire "right" column top-to-bottom.
-5. Cross-page questions (VERY IMPORTANT):
-   - If the top of the page begins with leftover text, a diagram/figure, or options (e.g. (A), (B), (C), (D) or (1)-(4)) belonging to the last question from the PREVIOUS page (with NO new question number at the top), return that entire top block (diagram + options) as an item with questionNumber = 0 and isContinuationFromPrevious = true.
-   - If the last question on a page is incomplete at the bottom (missing options or sentence unfinished), set continuesOnNextPage = true.
-6. Section / Subject Headings:
-   - If a new Section, Part, or Subject header (e.g. "Section 1: IQ", "SECTION II - PHYSICS", "Part B: Chemistry", "MATHEMATICS", "REASONING") appears directly above a question on this page, set sectionTitle to its concise clean name (e.g. "IQ", "Physics", "Chemistry"); otherwise "".
-7. Ignore running page headers, page numbers, and footers.
-Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax). If no questions exist on this page, return [].`;
+FIRST — NON-QUESTION PAGE FILTER (CRITICAL):
+- Check if this page is an ANSWER KEY, SOLUTIONS / BRIEF EXPLANATIONS table (e.g., columns like "Q. No. | Correct Option | Explanation"), HINTS & SOLUTIONS, OMR sheet, Cover/Title page, or General Instructions page with NO actual exam questions to attempt.
+- If it IS an answer key, solutions, cover, or instructions page: set pageType = "answer_key" (or "instructions" / "other") and return boxes = [].
+- If only the top portion has questions and the bottom portion starts an "ANSWER KEY" or "SOLUTIONS" section, return ONLY the actual questions and EXCLUDE the answer key/solutions section completely.
+
+SECOND — DETECT EVERY INDIVIDUAL QUESTION ON QUESTION PAGES (pageType = "questions"):
+1. ONE COMPLETE QUESTION PER BOX — NEVER SPLIT SUB-LISTS:
+   - Chronological, matching, and statement questions often have indented numbered items INSIDE them like:
+     "3. Arrange the following: 1. Chauri Chaura  2. Khilafat  3. Dandi March  4. Second Round Table  A) 2,1,3,4  B) 1,2,3,4  C) ... D) ..."
+     All of those numbered sub-items (1, 2, 3, 4 / I, II, III / Statement 1, 2), diagrams, AND all options (A)-(D) belong inside ONE SINGLE box for Question 3!
+   - NEVER merge two DIFFERENT numbered questions (e.g. Q.3 and Q.4) into one box.
+2. TIGHT BUT UNCLIPPED MARGINS:
+   - Include the question number on the left and the rightmost option/diagram edge on the right with modest padding, avoiding huge empty outer page margins so text stays large on mobile screens.
+   - Keep ymin and ymax tight around actual printed text/diagrams.
+3. LAYOUT AWARENESS:
+   - Set column = "full" for single-column pages.
+   - Set column = "left" or "right" ONLY if the page truly has two side-by-side columns of questions. Read entire left column top-to-bottom first, then right column.
+4. CROSS-PAGE QUESTIONS:
+   - If the top of the page begins with leftover text, a diagram, or options belonging to the last question from the PREVIOUS page (no new question number at top), return that block with questionNumber = 0 and isContinuationFromPrevious = true. (Never mark a standalone Section heading or running page title as continuation!)
+   - If the last question at the bottom is incomplete (missing options or unfinished sentence), set continuesOnNextPage = true.
+5. SECTION / SUBJECT HEADINGS:
+   - If a new Section, Part, or Subject header (e.g. "Section A: History", "SECTION II - PHYSICS") sits directly above a question, set sectionTitle to its concise clean name; otherwise "".
+6. Ignore running page headers, page numbers, and footers.
+Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax).`;
 
       const response = await generateDetectionWithRetry(ai, cleanBase64, prompt);
 
-      const rawText = (response.text ?? '[]').trim();
-      let parsed: Array<{
-        questionNumber: number;
-        ymin: number;
-        xmin: number;
-        ymax: number;
-        xmax: number;
-        column?: string;
-        isContinuationFromPrevious?: boolean;
-        continuesOnNextPage?: boolean;
-        sectionTitle?: string;
-      }> = [];
+      const rawText = (response.text ?? '{}').trim();
+      let parsedObj: {
+        pageType?: string;
+        boxes?: Array<{
+          questionNumber: number;
+          ymin: number;
+          xmin: number;
+          ymax: number;
+          xmax: number;
+          column?: string;
+          isContinuationFromPrevious?: boolean;
+          continuesOnNextPage?: boolean;
+          sectionTitle?: string;
+        }>;
+      } = {};
 
       try {
-        parsed = JSON.parse(rawText);
+        const tmp = JSON.parse(rawText);
+        if (Array.isArray(tmp)) {
+          parsedObj = { pageType: 'questions', boxes: tmp };
+        } else if (tmp && typeof tmp === 'object') {
+          parsedObj = tmp;
+        }
       } catch {
-        parsed = [];
+        parsedObj = { pageType: 'questions', boxes: [] };
       }
+
+      const pageType =
+        typeof parsedObj.pageType === 'string' ? parsedObj.pageType.toLowerCase().trim() : 'questions';
+
+      if (
+        pageType === 'answer_key' ||
+        pageType === 'solutions' ||
+        pageType === 'instructions' ||
+        pageType === 'cover' ||
+        pageType === 'other'
+      ) {
+        res.json({ pageType, boxes: [] });
+        return;
+      }
+
+      const parsed = parsedObj.boxes || [];
 
       const sanitized = Array.isArray(parsed)
         ? parsed
@@ -236,20 +279,15 @@ Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax). If 
             )
             .map((item) => {
               const col = item.column === 'left' || item.column === 'right' ? item.column : 'full';
-              let xmin = Math.round(item.xmin) - 22;
-              let xmax = Math.round(item.xmax) + 26;
-              const ymin = Math.max(0, Math.round(item.ymin) - 8);
-              const ymax = Math.min(1000, Math.round(item.ymax) + 10);
+              let xmin = Math.max(0, Math.round(item.xmin) - 16);
+              let xmax = Math.min(1000, Math.round(item.xmax) + 18);
+              const ymin = Math.max(0, Math.round(item.ymin) - 6);
+              const ymax = Math.min(1000, Math.round(item.ymax) + 8);
 
-              if (col === 'full' || (item.xmin < 320 && item.xmax > 620)) {
-                xmin = Math.min(xmin, 15);
-                xmax = Math.max(xmax, 985);
-              } else if (col === 'left') {
-                xmin = Math.min(xmin, 15);
-                xmax = Math.max(xmax, Math.min(505, Math.round(item.xmax) + 26));
+              if (col === 'left') {
+                xmax = Math.max(xmax, Math.min(505, Math.round(item.xmax) + 18));
               } else if (col === 'right') {
-                xmin = Math.min(xmin, Math.max(480, Math.round(item.xmin) - 22));
-                xmax = Math.max(xmax, 985);
+                xmin = Math.min(xmin, Math.max(480, Math.round(item.xmin) - 16));
               }
 
               const cleanSection =
@@ -271,11 +309,102 @@ Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax). If 
             })
         : [];
 
-      res.json({ boxes: sanitized });
+      res.json({ pageType: 'questions', boxes: sanitized });
     } catch (err) {
       const transient = isTransientHighDemandError(err);
       const readable = formatReadableAiError(err);
       console.error('Error in /api/detect-questions:', readable);
+      res.status(transient ? 503 : 500).json({ error: readable });
+    }
+  });
+
+  app.post('/api/extract-answer-key', async (req, res) => {
+    try {
+      const { pageImageBase64, totalQuestions } = req.body as {
+        pageImageBase64?: string;
+        totalQuestions?: number;
+      };
+
+      if (!pageImageBase64 || typeof pageImageBase64 !== 'string') {
+        res.status(400).json({ error: 'pageImageBase64 is required.' });
+        return;
+      }
+
+      const cleanBase64 = pageImageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, '');
+      const ai = getGeminiClient();
+
+      const keySchema = {
+        type: Type.OBJECT,
+        properties: {
+          answers: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                questionNumber: { type: Type.INTEGER },
+                option: { type: Type.STRING, description: 'Single uppercase letter A, B, C, or D' },
+              },
+              required: ['questionNumber', 'option'],
+            },
+          },
+        },
+        required: ['answers'],
+      };
+
+      const parts = [
+        { inlineData: { mimeType: 'image/jpeg', data: cleanBase64 } },
+        {
+          text: `Read the Answer Key or Solutions table in this exam image and extract every (questionNumber, option) pair up to question ${totalQuestions ?? 200}. Normalize numeric options 1/2/3/4 ONLY if explicitly an answer key table (1->A, 2->B, 3->C, 4->D). Otherwise output A, B, C, or D. Ignore headings or non-answer numbers.`,
+        },
+      ];
+
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: keySchema,
+          },
+        });
+      } catch (err) {
+        if (isTransientHighDemandError(err)) {
+          response = await ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: { parts },
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: keySchema,
+            },
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        answers?: Array<{ questionNumber: number; option: string }>;
+      };
+
+      const cleanAnswers = (parsed.answers || [])
+        .map((a) => ({
+          questionNumber: Math.round(Number(a.questionNumber)),
+          option: String(a.option || '').trim().toUpperCase(),
+        }))
+        .filter(
+          (a) =>
+            Number.isFinite(a.questionNumber) &&
+            a.questionNumber >= 1 &&
+            ['A', 'B', 'C', 'D'].includes(a.option)
+        );
+
+      res.json({ answers: cleanAnswers });
+    } catch (err) {
+      const transient = isTransientHighDemandError(err);
+      const readable = formatReadableAiError(err);
+      console.error('Error in /api/extract-answer-key:', readable);
       res.status(transient ? 503 : 500).json({ error: readable });
     }
   });

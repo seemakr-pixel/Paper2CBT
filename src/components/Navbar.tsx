@@ -71,11 +71,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <>
       <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
           <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => onSelectTab('create')}
-              className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap cursor-pointer active:scale-[0.98] transition-transform"
+              className="text-base sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap cursor-pointer active:scale-[0.98] transition-transform"
             >
               Paper2CBT
             </button>
@@ -116,9 +116,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                 type="button"
                 onClick={install}
                 title="Install Paper2CBT App"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer active:scale-[0.97]"
+                aria-label="Install Paper2CBT App"
+                className="inline-flex items-center justify-center gap-1 p-2 sm:px-2.5 sm:py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer active:scale-[0.97]"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 <span className="hidden lg:inline">Install</span>
               </button>
             )}
@@ -152,7 +153,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               onClick={onOpenXPModal}
               title={`Level ${tier.level} (${tier.title}) · View your Rank XP`}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-300/90 dark:border-amber-800 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/50 dark:to-orange-950/40 text-amber-800 dark:text-amber-300 hover:border-amber-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl border border-amber-300/90 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:border-amber-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
             >
               <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
               <span className="font-mono text-xs font-extrabold tabular-nums">
@@ -166,7 +167,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 type="button"
                 onClick={onOpenProfile}
                 title="Open Profile, Badges & Security"
-                className="inline-flex items-center gap-1.5 pl-1 pr-2 sm:pr-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer max-w-[125px] sm:max-w-[175px] active:scale-[0.97]"
+                className="inline-flex items-center gap-1.5 pl-1 pr-2 sm:pr-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer max-w-[110px] sm:max-w-[175px] active:scale-[0.97]"
               >
                 <StudentAvatar
                   photoURL={profile?.photoURL || user.photoURL || undefined}
@@ -183,7 +184,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onSignIn}
-                className="px-3 py-1.5 sm:py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
+                className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.97]"
               >
                 Sign In
               </button>
