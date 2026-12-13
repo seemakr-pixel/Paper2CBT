@@ -1,6 +1,9 @@
 import type { TestAttemptRecord } from '../types';
 
 export interface XPStats {
+  seasonId: string;
+  prevSeasonId?: string;
+  prevSeasonXp?: number;
   totalXp: number;
   todayXp: number;
   todayDate: string;
@@ -16,6 +19,10 @@ export interface XPStats {
   dailyCheckInsTotal: number;
   flashRecallsCompletedTotal: number;
   pendingAttemptXpById: Record<string, number>;
+  xpByAttemptId: Record<string, number>;
+  xpByPlannerTaskId: Record<string, number>;
+  xpByNonTestKey: Record<string, number>;
+  awardDateByItemId: Record<string, string>;
   awardedAttemptIds: string[];
   awardedNonTestKeys: string[];
 }
@@ -28,10 +35,64 @@ export interface RankTierInfo {
   progressPercent: number;
 }
 
+export interface XPSeasonInfo {
+  seasonId: string;
+  seasonNumber: number;
+  daysElapsed: number;
+  daysRemaining: number;
+  seasonLengthDays: number;
+  nextResetMs: number;
+}
+
+export interface PreviousSeasonWindow {
+  seasonId: string;
+  seasonNumber: number;
+  startMs: number;
+  endMs: number;
+}
+
 const XP_STORAGE_KEY = 'paper2cbt_xp_stats_v2';
 const LEGACY_XP_KEY = 'paper2cbt_xp_stats_v1';
 
-// Secret server-agnostic XP formula for exams (never revealed to user in UI)
+// Global 15-day fair-competition XP cycle anchored at 2026-01-01T00:00:00Z
+export const XP_SEASON_LENGTH_DAYS = 15;
+const SEASON_EPOCH_ANCHOR_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SEASON_DURATION_MS = XP_SEASON_LENGTH_DAYS * DAY_MS;
+
+export function getCurrentSeasonInfo(nowMs = Date.now()): XPSeasonInfo {
+  const diff = Math.max(0, nowMs - SEASON_EPOCH_ANCHOR_MS);
+  const seasonNumber = Math.floor(diff / SEASON_DURATION_MS) + 1;
+  const seasonStartMs = SEASON_EPOCH_ANCHOR_MS + (seasonNumber - 1) * SEASON_DURATION_MS;
+  const nextResetMs = seasonStartMs + SEASON_DURATION_MS;
+  const msElapsed = Math.max(0, nowMs - seasonStartMs);
+  const daysElapsed = Math.min(XP_SEASON_LENGTH_DAYS, Math.floor(msElapsed / DAY_MS) + 1);
+  const daysRemaining = Math.max(1, Math.ceil((nextResetMs - nowMs) / DAY_MS));
+  return {
+    seasonId: `S${seasonNumber}`,
+    seasonNumber,
+    daysElapsed,
+    daysRemaining,
+    seasonLengthDays: XP_SEASON_LENGTH_DAYS,
+    nextResetMs,
+  };
+}
+
+export function getPreviousSeasonInfo(nowMs = Date.now()): PreviousSeasonWindow | null {
+  const current = getCurrentSeasonInfo(nowMs);
+  if (current.seasonNumber <= 1) return null;
+  const seasonNumber = current.seasonNumber - 1;
+  const startMs = SEASON_EPOCH_ANCHOR_MS + (seasonNumber - 1) * SEASON_DURATION_MS;
+  const endMs = startMs + SEASON_DURATION_MS;
+  return {
+    seasonId: `S${seasonNumber}`,
+    seasonNumber,
+    startMs,
+    endMs,
+  };
+}
+
+// Secret server-agnostic XP formula for exams
 const XP_PER_ATTEMPT_ON_SUBMIT = 1;
 const XP_PER_CORRECT_ANSWER = 2;
 const XP_PENALTY_WRONG_ANSWER = 1;
@@ -41,6 +102,7 @@ const XP_PLANNER_TASK = 4;
 const XP_DAILY_CHECKIN = 5;
 const XP_FLASH_RECALL = 6;
 export const XP_REVENGE_REDEMPTION = 2;
+export const XP_DUEL_VICTORY = 10;
 export const STREAK_FREEZE_COST_XP = 25;
 export const MAX_STREAK_FREEZES = 3;
 
@@ -102,14 +164,83 @@ function applyAutoStreakFreezeIfEligible(stats: XPStats): { next: XPStats; chang
   return { next: stats, changed: false };
 }
 
+function sanitizeNumberRecord(input: unknown): Record<string, number> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    const n = Number(v);
+    if (typeof k === 'string' && Number.isFinite(n) && n >= 0) {
+      out[k] = n;
+    }
+  }
+  return out;
+}
+
+function sanitizeStringRecord(input: unknown): Record<string, string> {
+  if (!input || typeof input !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (typeof k === 'string' && typeof v === 'string') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function applySeasonRolloverIfNeeded(stats: XPStats): { next: XPStats; changed: boolean } {
+  const currentSeason = getCurrentSeasonInfo();
+  const prevSeason = getPreviousSeasonInfo();
+  if (stats.seasonId === currentSeason.seasonId) {
+    return { next: stats, changed: false };
+  }
+
+  const rolledFromImmediatePrev = Boolean(prevSeason && stats.seasonId === prevSeason.seasonId);
+  const preservedPrevId = prevSeason ? prevSeason.seasonId : undefined;
+  const preservedPrevXp = rolledFromImmediatePrev
+    ? Math.max(0, Number(stats.totalXp) || 0)
+    : prevSeason && stats.prevSeasonId === prevSeason.seasonId
+      ? Math.max(0, Number(stats.prevSeasonXp) || 0)
+      : 0;
+
+  // Every 15 days reset competitive seasonal XP back to 0 for fair competition!
+  // Preserve prevSeasonId/prevSeasonXp so last season's podium badges & fallback standings work accurately.
+  return {
+    changed: true,
+    next: {
+      ...stats,
+      seasonId: currentSeason.seasonId,
+      prevSeasonId: preservedPrevId,
+      prevSeasonXp: preservedPrevXp,
+      totalXp: 0,
+      todayXp: 0,
+      pendingAttemptXpById: {},
+      xpByAttemptId: {},
+      xpByPlannerTaskId: {},
+      xpByNonTestKey: {},
+      awardDateByItemId: {},
+    },
+  };
+}
+
 export function getXPStats(): XPStats {
   const today = todayDateKey();
+  const season = getCurrentSeasonInfo();
   try {
     const raw = localStorage.getItem(XP_STORAGE_KEY) || localStorage.getItem(LEGACY_XP_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<XPStats>;
       const sameDay = parsed.todayDate === today;
       const base: XPStats = {
+        seasonId:
+          typeof parsed.seasonId === 'string' && parsed.seasonId
+            ? parsed.seasonId
+            : season.seasonId,
+        ...(typeof parsed.prevSeasonId === 'string' && parsed.prevSeasonId
+          ? { prevSeasonId: parsed.prevSeasonId }
+          : {}),
+        ...(typeof parsed.prevSeasonXp === 'number'
+          ? { prevSeasonXp: Math.max(0, Number(parsed.prevSeasonXp) || 0) }
+          : {}),
         totalXp: Math.max(0, Number(parsed.totalXp) || 0),
         todayXp: sameDay ? Math.max(0, Number(parsed.todayXp) || 0) : 0,
         todayDate: today,
@@ -129,10 +260,11 @@ export function getXPStats(): XPStats {
         focusSessionsCompletedTotal: Math.max(0, Number(parsed.focusSessionsCompletedTotal) || 0),
         dailyCheckInsTotal: Math.max(0, Number(parsed.dailyCheckInsTotal) || 0),
         flashRecallsCompletedTotal: Math.max(0, Number(parsed.flashRecallsCompletedTotal) || 0),
-        pendingAttemptXpById:
-          parsed.pendingAttemptXpById && typeof parsed.pendingAttemptXpById === 'object'
-            ? parsed.pendingAttemptXpById
-            : {},
+        pendingAttemptXpById: sanitizeNumberRecord(parsed.pendingAttemptXpById),
+        xpByAttemptId: sanitizeNumberRecord(parsed.xpByAttemptId),
+        xpByPlannerTaskId: sanitizeNumberRecord(parsed.xpByPlannerTaskId),
+        xpByNonTestKey: sanitizeNumberRecord(parsed.xpByNonTestKey),
+        awardDateByItemId: sanitizeStringRecord(parsed.awardDateByItemId),
         awardedAttemptIds: Array.isArray(parsed.awardedAttemptIds)
           ? parsed.awardedAttemptIds
           : [],
@@ -140,8 +272,9 @@ export function getXPStats(): XPStats {
           ? parsed.awardedNonTestKeys
           : [],
       };
-      const protectedResult = applyAutoStreakFreezeIfEligible(base);
-      if (protectedResult.changed) {
+      const seasonRes = applySeasonRolloverIfNeeded(base);
+      const protectedResult = applyAutoStreakFreezeIfEligible(seasonRes.next);
+      if (seasonRes.changed || protectedResult.changed) {
         saveXPStats(protectedResult.next);
       }
       return protectedResult.next;
@@ -150,6 +283,7 @@ export function getXPStats(): XPStats {
     // ignore storage read issues
   }
   return {
+    seasonId: season.seasonId,
     totalXp: 0,
     todayXp: 0,
     todayDate: today,
@@ -165,6 +299,10 @@ export function getXPStats(): XPStats {
     dailyCheckInsTotal: 0,
     flashRecallsCompletedTotal: 0,
     pendingAttemptXpById: {},
+    xpByAttemptId: {},
+    xpByPlannerTaskId: {},
+    xpByNonTestKey: {},
+    awardDateByItemId: {},
     awardedAttemptIds: [],
     awardedNonTestKeys: [],
   };
@@ -233,8 +371,7 @@ function advanceStreak(
 }
 
 /**
- * Step 1 (on test submission): Silently records XP for every question attempted
- * without exposing any XP popup during or immediately after the test.
+ * Step 1 (on test submission): Silently records pending XP for every question attempted.
  */
 export function recordAttemptSubmissionXP(attemptId: string, attemptedCount: number): XPStats {
   const current = getXPStats();
@@ -263,7 +400,7 @@ export function recordAttemptSubmissionXP(attemptId: string, attemptedCount: num
       ...current.pendingAttemptXpById,
       [attemptId]: submitXp,
     },
-    awardedAttemptIds: [...current.awardedAttemptIds, submitMarker],
+    awardedAttemptIds: [...current.awardedAttemptIds, submitMarker].slice(-600),
   };
 
   saveXPStats(next);
@@ -272,8 +409,9 @@ export function recordAttemptSubmissionXP(attemptId: string, attemptedCount: num
 
 /**
  * Step 2 (after final assessment via Answer Key):
- * Computes (+2 per right, -1 per wrong + progressive daily streak reward)
- * and returns the combined surprise XP reward for the cute post-assessment celebration card.
+ * Computes (+2 per right, -1 per wrong + progressive daily streak reward),
+ * records exact claim amount under xpByAttemptId for full rollback if deleted later,
+ * and returns combined XP reward.
  */
 export function awardFinalAssessmentXP(
   attemptId: string,
@@ -334,11 +472,109 @@ export function awardFinalAssessmentXP(
     lastStreakBonusDate: streakBonusXp > 0 ? today : current.lastStreakBonusDate,
     testsCompletedTotal: current.testsCompletedTotal + 1,
     pendingAttemptXpById: updatedPending,
-    awardedAttemptIds: [...current.awardedAttemptIds, gradedMarker],
+    xpByAttemptId: {
+      ...current.xpByAttemptId,
+      [attemptId]: celebrationXp,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [`att_${attemptId}`]: today,
+    },
+    awardedAttemptIds: [...current.awardedAttemptIds, gradedMarker].slice(-600),
   };
 
   saveXPStats(next);
   return { celebrationXp, stats: next };
+}
+
+/**
+ * Exact XP Rollback when user deletes a test attempt!
+ * Removes test XP, plus any Revenge Deck XP earned inside that deleted test, and pending XP.
+ */
+export function revokeAttemptXP(attempt: Pick<TestAttemptRecord, 'id' | 'status' | 'attemptedCount' | 'correctCount' | 'wrongCount'>): {
+  removedXp: number;
+  stats: XPStats;
+} {
+  const current = getXPStats();
+  const today = todayDateKey();
+  let removedTotal = 0;
+  let removedToday = 0;
+
+  const updatedPending = { ...current.pendingAttemptXpById };
+  delete updatedPending[attempt.id];
+
+  const updatedByAttempt = { ...current.xpByAttemptId };
+  const updatedDates = { ...current.awardDateByItemId };
+  const updatedByNonTest = { ...current.xpByNonTestKey };
+
+  const gradedMarker = `${attempt.id}__graded`;
+  const submitMarker = `${attempt.id}__submit`;
+  const wasGraded = current.awardedAttemptIds.includes(gradedMarker);
+  const wasSubmitted = current.awardedAttemptIds.includes(submitMarker);
+
+  if (wasGraded) {
+    let trackedXp = updatedByAttempt[attempt.id];
+    if (typeof trackedXp !== 'number') {
+      // Estimate base XP if granted prior to per-item tracking
+      const submitPart = Math.max(0, Math.round(attempt.attemptedCount)) * XP_PER_ATTEMPT_ON_SUBMIT;
+      const deltaPart =
+        Math.max(0, Math.round(attempt.correctCount)) * XP_PER_CORRECT_ANSWER -
+        Math.max(0, Math.round(attempt.wrongCount)) * XP_PENALTY_WRONG_ANSWER;
+      trackedXp = Math.max(0, submitPart + deltaPart);
+    }
+    removedTotal += trackedXp;
+    if (updatedDates[`att_${attempt.id}`] === today) {
+      removedToday += trackedXp;
+    }
+  }
+  delete updatedByAttempt[attempt.id];
+  delete updatedDates[`att_${attempt.id}`];
+
+  // Also revoke any Revenge Deck XP or 1v1 Duel bonus XP unlocked on this deleted attempt
+  const revengePrefix = `revenge_${attempt.id}_`;
+  const duelPrefix = `duel_${attempt.id}__`;
+  const remainingNonTestKeys: string[] = [];
+  for (const key of current.awardedNonTestKeys) {
+    if (key.startsWith(revengePrefix) || key.startsWith(duelPrefix)) {
+      const defaultBonus = key.startsWith(duelPrefix) ? XP_DUEL_VICTORY : XP_REVENGE_REDEMPTION;
+      const rXp = updatedByNonTest[key] ?? defaultBonus;
+      removedTotal += rXp;
+      if (updatedDates[key] === today) {
+        removedToday += rXp;
+      }
+      delete updatedByNonTest[key];
+      delete updatedDates[key];
+    } else {
+      remainingNonTestKeys.push(key);
+    }
+  }
+
+  const next: XPStats = {
+    ...current,
+    totalXp: Math.max(0, current.totalXp - removedTotal),
+    todayXp:
+      current.todayDate === today
+        ? Math.max(0, current.todayXp - removedToday)
+        : 0,
+    todayDate: today,
+    questionsSolvedTotal: wasSubmitted
+      ? Math.max(0, current.questionsSolvedTotal - Math.max(0, Math.round(attempt.attemptedCount)))
+      : current.questionsSolvedTotal,
+    testsCompletedTotal: wasGraded
+      ? Math.max(0, current.testsCompletedTotal - 1)
+      : current.testsCompletedTotal,
+    pendingAttemptXpById: updatedPending,
+    xpByAttemptId: updatedByAttempt,
+    xpByNonTestKey: updatedByNonTest,
+    awardDateByItemId: updatedDates,
+    awardedAttemptIds: current.awardedAttemptIds.filter(
+      (id) => id !== gradedMarker && id !== submitMarker
+    ),
+    awardedNonTestKeys: remainingNonTestKeys,
+  };
+
+  saveXPStats(next);
+  return { removedXp: removedTotal, stats: next };
 }
 
 /**
@@ -369,10 +605,65 @@ export function awardPlannerTaskXP(taskId: string): { earnedXp: number; stats: X
     streakFreezes: streak.streakFreezes,
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
     plannerTasksCompletedTotal: current.plannerTasksCompletedTotal + 1,
-    awardedNonTestKeys: [...current.awardedNonTestKeys, key, dailyKey].slice(-500),
+    xpByPlannerTaskId: {
+      ...current.xpByPlannerTaskId,
+      [taskId]: earnedXp,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [`plan_${taskId}`]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key, dailyKey].slice(-600),
   };
   saveXPStats(next);
   return { earnedXp, stats: next };
+}
+
+/**
+ * Exact XP Rollback when user deletes or unchecks a Daily Planner task!
+ */
+export function revokePlannerTaskXP(taskId: string): { removedXp: number; stats: XPStats } {
+  const current = getXPStats();
+  const key = `planner_${taskId}`;
+  const wasAwarded = current.awardedNonTestKeys.includes(key);
+  if (!wasAwarded) {
+    return { removedXp: 0, stats: current };
+  }
+
+  const today = todayDateKey();
+  const hadDailyMarkerToday = current.awardedNonTestKeys.includes(`planner_day_${today}_${taskId}`);
+  const trackedXp =
+    typeof current.xpByPlannerTaskId[taskId] === 'number'
+      ? current.xpByPlannerTaskId[taskId]
+      : current.awardedNonTestKeys.some((k) => k.startsWith('planner_day_') && k.endsWith(`_${taskId}`))
+        ? XP_PLANNER_TASK
+        : 0;
+
+  const updatedByTask = { ...current.xpByPlannerTaskId };
+  delete updatedByTask[taskId];
+
+  const updatedDates = { ...current.awardDateByItemId };
+  const wasAwardedToday = updatedDates[`plan_${taskId}`] === today || hadDailyMarkerToday;
+  delete updatedDates[`plan_${taskId}`];
+
+  const next: XPStats = {
+    ...current,
+    totalXp: Math.max(0, current.totalXp - trackedXp),
+    todayXp:
+      current.todayDate === today
+        ? Math.max(0, current.todayXp - (wasAwardedToday ? trackedXp : 0))
+        : 0,
+    todayDate: today,
+    plannerTasksCompletedTotal: Math.max(0, current.plannerTasksCompletedTotal - 1),
+    xpByPlannerTaskId: updatedByTask,
+    awardDateByItemId: updatedDates,
+    awardedNonTestKeys: current.awardedNonTestKeys.filter(
+      (k) => k !== key && !(k.startsWith('planner_day_') && k.endsWith(`_${taskId}`))
+    ),
+  };
+
+  saveXPStats(next);
+  return { removedXp: trackedXp, stats: next };
 }
 
 /**
@@ -397,7 +688,15 @@ export function awardDailyCheckInXP(dateKey: string): { earnedXp: number; stats:
     streakFreezes: streak.streakFreezes,
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
     dailyCheckInsTotal: current.dailyCheckInsTotal + 1,
-    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
+    xpByNonTestKey: {
+      ...current.xpByNonTestKey,
+      [key]: XP_DAILY_CHECKIN,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [key]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
   };
   saveXPStats(next);
   return { earnedXp: XP_DAILY_CHECKIN, stats: next };
@@ -429,7 +728,15 @@ export function awardFocusSprintXP(
     streakFreezes: streak.streakFreezes,
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
     focusSessionsCompletedTotal: current.focusSessionsCompletedTotal + 1,
-    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
+    xpByNonTestKey: {
+      ...current.xpByNonTestKey,
+      [key]: earnedXp,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [key]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
   };
   saveXPStats(next);
   return { earnedXp, stats: next };
@@ -457,7 +764,15 @@ export function awardFlashRecallXP(dateKey: string): { earnedXp: number; stats: 
     streakFreezes: streak.streakFreezes,
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
     flashRecallsCompletedTotal: current.flashRecallsCompletedTotal + 1,
-    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
+    xpByNonTestKey: {
+      ...current.xpByNonTestKey,
+      [key]: XP_FLASH_RECALL,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [key]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
   };
   saveXPStats(next);
   return { earnedXp: XP_FLASH_RECALL, stats: next };
@@ -487,10 +802,61 @@ export function awardRevengeRedemptionXP(
     lastActiveDate: streak.lastActiveDate,
     streakFreezes: streak.streakFreezes,
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
-    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-500),
+    xpByNonTestKey: {
+      ...current.xpByNonTestKey,
+      [key]: XP_REVENGE_REDEMPTION,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [key]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
   };
   saveXPStats(next);
   return { earnedXp: XP_REVENGE_REDEMPTION, stats: next };
+}
+
+/**
+ * 1v1 Profile Duel Victory Bonus: +10 XP when you beat a friend's score on their test (once per challengeId).
+ */
+export function awardDuelVictoryXP(
+  attemptId: string,
+  challengeId: string
+): { earnedXp: number; stats: XPStats } {
+  const current = getXPStats();
+  const cleanChallengeId = challengeId.trim();
+  if (!cleanChallengeId) return { earnedXp: 0, stats: current };
+  const alreadyWonThisChallenge = current.awardedNonTestKeys.some(
+    (k) => k.startsWith('duel_') && k.endsWith(`__${cleanChallengeId}`)
+  );
+  if (alreadyWonThisChallenge) {
+    return { earnedXp: 0, stats: current };
+  }
+  const key = `duel_${attemptId}__${cleanChallengeId}`;
+  const today = todayDateKey();
+  const streak = advanceStreak(current, true);
+
+  const next: XPStats = {
+    ...current,
+    totalXp: current.totalXp + XP_DUEL_VICTORY,
+    todayXp: (current.todayDate === today ? current.todayXp : 0) + XP_DUEL_VICTORY,
+    todayDate: today,
+    streakDays: streak.streakDays,
+    lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
+    xpByNonTestKey: {
+      ...current.xpByNonTestKey,
+      [key]: XP_DUEL_VICTORY,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [key]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
+  };
+  saveXPStats(next);
+  return { earnedXp: XP_DUEL_VICTORY, stats: next };
 }
 
 /**
@@ -523,7 +889,14 @@ export function buyStreakFreezeWithXP(): {
 
 export function reconcileXPFromAttempts(attempts: TestAttemptRecord[]): XPStats {
   let stats = getXPStats();
+  const seasonStartMs =
+    SEASON_EPOCH_ANCHOR_MS + (getCurrentSeasonInfo().seasonNumber - 1) * SEASON_DURATION_MS;
+
   for (const att of attempts) {
+    // Do NOT re-award attempts created/updated strictly before the current 15-day season started
+    if ((att.updatedAtMs || att.createdAtMs || 0) < seasonStartMs) {
+      continue;
+    }
     if (att.status === 'awaiting_key') {
       stats = recordAttemptSubmissionXP(att.id, att.attemptedCount);
     } else if (att.status === 'completed') {
@@ -541,6 +914,9 @@ export function reconcileXPFromAttempts(attempts: TestAttemptRecord[]): XPStats 
 export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | undefined): XPStats {
   const local = getXPStats();
   if (!cloudStats || typeof cloudStats !== 'object') return local;
+
+  const currentSeason = getCurrentSeasonInfo();
+  const cloudInSameSeason = cloudStats.seasonId === currentSeason.seasonId;
 
   const today = todayDateKey();
   const cloudNonTestArr = Array.isArray(cloudStats.awardedNonTestKeys)
@@ -560,9 +936,11 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
     if (cloudNonTestSet.has(key)) continue;
     if (key.startsWith('planner_') && !key.startsWith('planner_day_')) {
       unseenTasks++;
-      unseenTotalXp += XP_PLANNER_TASK;
-      if (local.awardedNonTestKeys.includes(`planner_day_${today}_${key.slice(8)}`)) {
-        unseenTodayXp += XP_PLANNER_TASK;
+      const tId = key.slice(8);
+      const tXp = local.xpByPlannerTaskId[tId] ?? XP_PLANNER_TASK;
+      unseenTotalXp += tXp;
+      if (local.awardedNonTestKeys.includes(`planner_day_${today}_${tId}`)) {
+        unseenTodayXp += tXp;
       }
     } else if (key.startsWith('checkin_')) {
       unseenCheckIns++;
@@ -574,23 +952,32 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
       if (key === `recall_${today}`) unseenTodayXp += XP_FLASH_RECALL;
     } else if (key.startsWith('focus_')) {
       unseenFocus++;
-      unseenTotalXp += 6;
-      if (local.todayDate === today) unseenTodayXp += 6;
+      const fXp = local.xpByNonTestKey[key] ?? 6;
+      unseenTotalXp += fXp;
+      if (local.awardDateByItemId[key] === today) unseenTodayXp += fXp;
     } else if (key.startsWith('revenge_')) {
-      unseenTotalXp += XP_REVENGE_REDEMPTION;
-      if (local.todayDate === today) unseenTodayXp += XP_REVENGE_REDEMPTION;
+      const rXp = local.xpByNonTestKey[key] ?? XP_REVENGE_REDEMPTION;
+      unseenTotalXp += rXp;
+      if (local.awardDateByItemId[key] === today) unseenTodayXp += rXp;
+    } else if (key.startsWith('duel_')) {
+      const dXp = local.xpByNonTestKey[key] ?? XP_DUEL_VICTORY;
+      unseenTotalXp += dXp;
+      if (local.awardDateByItemId[key] === today) unseenTodayXp += dXp;
     }
   }
 
-  const mergedNonTest = Array.from(new Set([...cloudNonTestArr, ...local.awardedNonTestKeys])).slice(-500);
+  const mergedNonTest = Array.from(new Set([...cloudNonTestArr, ...local.awardedNonTestKeys])).slice(-600);
 
   const cloudAttemptsArr = Array.isArray(cloudStats.awardedAttemptIds)
     ? cloudStats.awardedAttemptIds
     : [];
-  const mergedAttempts = Array.from(new Set([...cloudAttemptsArr, ...local.awardedAttemptIds])).slice(-500);
+  const mergedAttempts = Array.from(new Set([...cloudAttemptsArr, ...local.awardedAttemptIds])).slice(-600);
 
-  const cloudTotalXp = Math.max(0, Number(cloudStats.totalXp) || 0);
-  const cloudTodayXp = cloudStats.todayDate === today ? Math.max(0, Number(cloudStats.todayXp) || 0) : 0;
+  const cloudTotalXp = cloudInSameSeason ? Math.max(0, Number(cloudStats.totalXp) || 0) : 0;
+  const cloudTodayXp =
+    cloudInSameSeason && cloudStats.todayDate === today
+      ? Math.max(0, Number(cloudStats.todayXp) || 0)
+      : 0;
   const localTodayXp = local.todayDate === today ? Math.max(0, local.todayXp) : 0;
 
   const yest = yesterdayKey();
@@ -606,7 +993,27 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
       ? Math.max(0, Math.min(MAX_STREAK_FREEZES, cloudStats.streakFreezes))
       : 1;
 
+  const prevSeason = getPreviousSeasonInfo();
+  const cloudPrevXp = prevSeason
+    ? cloudStats.seasonId === prevSeason.seasonId
+      ? Math.max(0, Number(cloudStats.totalXp) || 0)
+      : cloudStats.prevSeasonId === prevSeason.seasonId
+        ? Math.max(0, Number(cloudStats.prevSeasonXp) || 0)
+        : 0
+    : 0;
+  const localPrevXp =
+    prevSeason && local.prevSeasonId === prevSeason.seasonId
+      ? Math.max(0, Number(local.prevSeasonXp) || 0)
+      : 0;
+
   const merged: XPStats = {
+    seasonId: currentSeason.seasonId,
+    ...(prevSeason
+      ? {
+          prevSeasonId: prevSeason.seasonId,
+          prevSeasonXp: Math.max(localPrevXp, cloudPrevXp),
+        }
+      : {}),
     totalXp: Math.max(local.totalXp, cloudTotalXp + unseenTotalXp),
     todayXp: Math.max(localTodayXp, cloudTodayXp + unseenTodayXp),
     todayDate: today,
@@ -648,10 +1055,21 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
       local.flashRecallsCompletedTotal,
       (Number(cloudStats.flashRecallsCompletedTotal) || 0) + unseenRecalls
     ),
-    pendingAttemptXpById: {
-      ...(cloudStats.pendingAttemptXpById || {}),
-      ...local.pendingAttemptXpById,
-    },
+    pendingAttemptXpById: cloudInSameSeason
+      ? { ...sanitizeNumberRecord(cloudStats.pendingAttemptXpById), ...local.pendingAttemptXpById }
+      : { ...local.pendingAttemptXpById },
+    xpByAttemptId: cloudInSameSeason
+      ? { ...sanitizeNumberRecord(cloudStats.xpByAttemptId), ...local.xpByAttemptId }
+      : { ...local.xpByAttemptId },
+    xpByPlannerTaskId: cloudInSameSeason
+      ? { ...sanitizeNumberRecord(cloudStats.xpByPlannerTaskId), ...local.xpByPlannerTaskId }
+      : { ...local.xpByPlannerTaskId },
+    xpByNonTestKey: cloudInSameSeason
+      ? { ...sanitizeNumberRecord(cloudStats.xpByNonTestKey), ...local.xpByNonTestKey }
+      : { ...local.xpByNonTestKey },
+    awardDateByItemId: cloudInSameSeason
+      ? { ...sanitizeStringRecord(cloudStats.awardDateByItemId), ...local.awardDateByItemId }
+      : { ...local.awardDateByItemId },
     awardedAttemptIds: mergedAttempts,
     awardedNonTestKeys: mergedNonTest,
   };

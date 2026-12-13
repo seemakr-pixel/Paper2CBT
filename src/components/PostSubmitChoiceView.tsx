@@ -119,7 +119,7 @@ export const PostSubmitChoiceView: React.FC<PostSubmitChoiceViewProps> = ({
               <div>
                 <p className="text-base font-extrabold">Upload Answer Key Later</p>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Keeps your responses safe in Saved Reports until you are ready to grade.
+                  Keeps your responses safe in Tests until you are ready to grade.
                 </p>
               </div>
             </button>

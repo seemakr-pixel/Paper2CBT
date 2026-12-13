@@ -4,13 +4,18 @@ import {
   EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  linkWithPhoneNumber,
+  linkWithPopup,
+  PhoneAuthProvider,
   reauthenticateWithCredential,
+  RecaptchaVerifier,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   updatePassword,
+  updatePhoneNumber,
   updateProfile,
   verifyBeforeUpdateEmail,
   type User,
@@ -19,6 +24,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  endAt,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -30,6 +36,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAt,
   Timestamp,
   updateDoc,
   where,
@@ -45,9 +52,17 @@ import {
   unlockOwnerDeviceCredential,
 } from './lib/deviceSecurity';
 import type {
+  AnswerOption,
+  ChallengeDuelMeta,
+  ExamStream,
   LeaderboardEntryRecord,
   PublicProfile,
+  PublicTestRecord,
+  PublicTestSummaryItem,
+  QuestionSlide,
   TestAttemptRecord,
+  TestChallengeRecord,
+  TestSection,
   UserProfile,
   UserProgressRecord,
 } from './types';
@@ -71,6 +86,22 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
 const USERNAME_AUTH_DOMAIN = 'users.paper2cbt.app';
+export const ADMIN_EMAILS = ['shivangswaraj@gmail.com', 'seemaseemakr.1989@gmail.com'];
+
+export function isAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
+export function isVerifiedAdminUser(user?: User | null): boolean {
+  return Boolean(user && user.emailVerified && isAdminEmail(user.email));
+}
+
+export function isPendingAdminIdentity(user?: User | null, profile?: UserProfile | null): boolean {
+  if (isAdminEmail(user?.email) || isAdminEmail(profile?.email)) return true;
+  if (normalizeUsername(profile?.username || '') === 'shivangswaraj') return true;
+  return false;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -137,7 +168,7 @@ async function testConnection() {
 testConnection();
 
 export function normalizeUsername(raw: string): string {
-  return raw.trim().replace(/^@/, '').toLowerCase();
+  return raw.trim().replace(/^@+/, '').toLowerCase();
 }
 
 export function isInternalAuthEmail(email?: string | null): boolean {
@@ -168,6 +199,44 @@ function sanitizePhotoUrl(raw?: string | null): string {
   return '';
 }
 
+function toSafeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function mapDocToPublicProfile(id: string, d: Record<string, unknown>): PublicProfile {
+  const recentTests = parseJsonSafe<PublicTestSummaryItem[]>(d.recentTestsJson, []);
+  return {
+    uid: (typeof d.uid === 'string' && d.uid) || id,
+    username: typeof d.username === 'string' && d.username ? d.username : undefined,
+    displayName: (typeof d.displayName === 'string' && d.displayName) || 'Aspirant',
+    photoURL: typeof d.photoURL === 'string' && d.photoURL ? d.photoURL : undefined,
+    avatarId: typeof d.avatarId === 'string' && d.avatarId ? d.avatarId : undefined,
+    targetExam: typeof d.targetExam === 'string' && d.targetExam ? d.targetExam : undefined,
+    seasonId: typeof d.seasonId === 'string' && d.seasonId ? d.seasonId : undefined,
+    seasonXp: typeof d.seasonXp === 'number' ? d.seasonXp : 0,
+    prevSeasonId: typeof d.prevSeasonId === 'string' && d.prevSeasonId ? d.prevSeasonId : undefined,
+    prevSeasonXp: typeof d.prevSeasonXp === 'number' ? d.prevSeasonXp : 0,
+    totalXp: typeof d.totalXp === 'number' ? d.totalXp : 0,
+    streakDays: typeof d.streakDays === 'number' ? d.streakDays : 0,
+    unlockedBadgeIds: Array.isArray(d.unlockedBadgeIds)
+      ? d.unlockedBadgeIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    testsCompletedTotal:
+      typeof d.testsCompletedTotal === 'number' ? d.testsCompletedTotal : 0,
+    recentTests: Array.isArray(recentTests) ? recentTests : [],
+    updatedAtMs: d.updatedAt instanceof Timestamp ? d.updatedAt.toMillis() : undefined,
+  };
+}
+
 export async function isUsernameAvailable(rawUsername: string): Promise<boolean> {
   const clean = normalizeUsername(rawUsername);
   if (validateUsernameFormat(clean) !== null) return false;
@@ -191,9 +260,11 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
       username: d.username || undefined,
       displayName: d.displayName || 'Aspirant',
       email: d.email || '',
+      emailVerified: Boolean(d.emailVerified),
       photoURL: d.photoURL || undefined,
       avatarId: d.avatarId || undefined,
       phone: d.phone || undefined,
+      phoneVerified: Boolean(d.phoneVerified),
       address: d.address || undefined,
       targetExam: d.targetExam || undefined,
       twoFactorEnabled: Boolean(d.twoFactorEnabled),
@@ -210,19 +281,10 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
 
 export async function getPublicProfile(uid: string): Promise<PublicProfile | null> {
   const safeUid = toSafeId(uid);
-  const path = `publicProfiles/${safeUid}`;
   try {
     const snap = await getDoc(doc(db, 'publicProfiles', safeUid));
     if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      uid: d.uid || safeUid,
-      username: d.username || undefined,
-      displayName: d.displayName || 'Aspirant',
-      photoURL: d.photoURL || undefined,
-      avatarId: d.avatarId || undefined,
-      updatedAtMs: d.updatedAt instanceof Timestamp ? d.updatedAt.toMillis() : undefined,
-    };
+    return mapDocToPublicProfile(snap.id, snap.data() as Record<string, unknown>);
   } catch {
     return null;
   }
@@ -231,26 +293,88 @@ export async function getPublicProfile(uid: string): Promise<PublicProfile | nul
 export async function searchPublicProfiles(queryText: string): Promise<PublicProfile[]> {
   if (!auth.currentUser) return [];
   const path = 'publicProfiles';
+  const cleanQ = queryText.trim().replace(/^@+/, '').toLowerCase();
+
   try {
-    const q = query(collection(db, path), limit(40));
-    const snap = await getDocs(q);
-    const list: PublicProfile[] = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        uid: data.uid || d.id,
-        username: data.username || undefined,
-        displayName: data.displayName || 'Aspirant',
-        photoURL: data.photoURL || undefined,
-        avatarId: data.avatarId || undefined,
+    const byUid = new Map<string, PublicProfile>();
+
+    // 1) Exact O(1) username lookup via usernames/{cleanQ}
+    if (cleanQ && /^[a-z0-9_]{3,30}$/.test(cleanQ)) {
+      try {
+        const unameSnap = await getDoc(doc(db, 'usernames', cleanQ));
+        if (unameSnap.exists()) {
+          const ownerId = unameSnap.data()?.ownerId as string | undefined;
+          if (ownerId) {
+            const prof = await getPublicProfile(ownerId);
+            if (prof) {
+              byUid.set(prof.uid, prof);
+            } else {
+              byUid.set(ownerId, {
+                uid: ownerId,
+                username: cleanQ,
+                displayName: `@${cleanQ}`,
+              });
+            }
+          }
+        }
+      } catch {
+        // ignore exact username lookup miss
+      }
+
+      // 2) Prefix query on username index
+      try {
+        const pq = query(
+          collection(db, path),
+          orderBy('username'),
+          startAt(cleanQ),
+          endAt(`${cleanQ}\uf8ff`),
+          limit(30)
+        );
+        const pSnap = await getDocs(pq);
+        for (const d of pSnap.docs) {
+          const prof = mapDocToPublicProfile(d.id, d.data() as Record<string, unknown>);
+          byUid.set(prof.uid, prof);
+        }
+      } catch {
+        // index may not exist or field unset on some docs; broad query below handles it
+      }
+    }
+
+    // 3) Broad list scan (up to 120 docs) for substring & displayName & empty query
+    const broadSnap = await getDocs(query(collection(db, path), limit(120)));
+    for (const d of broadSnap.docs) {
+      const prof = mapDocToPublicProfile(d.id, d.data() as Record<string, unknown>);
+      if (!byUid.has(prof.uid)) {
+        if (!cleanQ) {
+          byUid.set(prof.uid, prof);
+        } else {
+          const uMatch = (prof.username || '').toLowerCase().includes(cleanQ);
+          const nMatch = prof.displayName.toLowerCase().includes(cleanQ);
+          const eMatch = (prof.targetExam || '').toLowerCase().includes(cleanQ);
+          if (uMatch || nMatch || eMatch) {
+            byUid.set(prof.uid, prof);
+          }
+        }
+      }
+    }
+
+    const results = Array.from(byUid.values());
+    if (!cleanQ) {
+      return results.sort((a, b) => (b.seasonXp ?? 0) - (a.seasonXp ?? 0));
+    }
+
+    return results.sort((a, b) => {
+      const aU = (a.username || '').toLowerCase();
+      const bU = (b.username || '').toLowerCase();
+      const score = (u: string, name: string) => {
+        if (u === cleanQ) return 4;
+        if (u.startsWith(cleanQ)) return 3;
+        if (name.toLowerCase().startsWith(cleanQ)) return 2;
+        if (u.includes(cleanQ)) return 1;
+        return 0;
       };
+      return score(bU, b.displayName) - score(aU, a.displayName) || (b.seasonXp ?? 0) - (a.seasonXp ?? 0);
     });
-    const cleanQ = queryText.trim().replace(/^@/, '').toLowerCase();
-    if (!cleanQ) return list;
-    return list.filter(
-      (p) =>
-        (p.username && p.username.toLowerCase().includes(cleanQ)) ||
-        p.displayName.toLowerCase().includes(cleanQ)
-    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -274,6 +398,31 @@ export async function fetchPublicProfilesMap(
   return map;
 }
 
+function serializeRecentTests(items?: PublicTestSummaryItem[]): string {
+  if (!items || items.length === 0) return '[]';
+  const clean = items.slice(0, 25).map((item) => ({
+    id: toSafeId(item.id),
+    testTitle: (item.testTitle || 'Mock Test').slice(0, 100),
+    score: Number(item.score) || 0,
+    maxScore: Number(item.maxScore) || 0,
+    accuracyPercent: Number(item.accuracyPercent) || 0,
+    totalQuestions: Math.max(1, Math.round(item.totalQuestions || 1)),
+    totalTimeSec: Math.max(0, Math.round(item.totalTimeSec || 0)),
+    ...(item.stream ? { stream: item.stream } : {}),
+    ...(item.publicTestId ? { publicTestId: toSafeId(item.publicTestId) } : {}),
+    ...(item.challengeId ? { challengeId: toSafeId(item.challengeId) } : {}),
+    createdAtMs: Number(item.createdAtMs) || Date.now(),
+  }));
+
+  let sliced = clean;
+  let json = JSON.stringify(sliced);
+  while (json.length > 11500 && sliced.length > 1) {
+    sliced = sliced.slice(0, sliced.length - 1);
+    json = JSON.stringify(sliced);
+  }
+  return json.slice(0, 12000);
+}
+
 export async function syncPublicProfile(
   uid: string,
   payload: {
@@ -281,6 +430,16 @@ export async function syncPublicProfile(
     displayName: string;
     photoURL?: string;
     avatarId?: string;
+    targetExam?: string;
+    seasonId?: string;
+    seasonXp?: number;
+    prevSeasonId?: string;
+    prevSeasonXp?: number;
+    totalXp?: number;
+    streakDays?: number;
+    unlockedBadgeIds?: string[];
+    testsCompletedTotal?: number;
+    recentTests?: PublicTestSummaryItem[];
   }
 ): Promise<void> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
@@ -289,14 +448,55 @@ export async function syncPublicProfile(
   const cleanAvatar = (payload.avatarId || '').trim().slice(0, 30);
   const cleanUsername = payload.username ? normalizeUsername(payload.username) : undefined;
 
-  await setDoc(doc(db, 'publicProfiles', uid), {
+  const docData: Record<string, unknown> = {
     uid,
-    ...(cleanUsername ? { username: cleanUsername } : {}),
     displayName: cleanName,
-    ...(cleanPhoto ? { photoURL: cleanPhoto } : { photoURL: '' }),
-    ...(cleanAvatar ? { avatarId: cleanAvatar } : {}),
     updatedAt: serverTimestamp(),
-  });
+  };
+
+  if (cleanUsername && validateUsernameFormat(cleanUsername) === null) {
+    docData.username = cleanUsername;
+  }
+  if (payload.photoURL !== undefined) {
+    docData.photoURL = cleanPhoto;
+  }
+  if (cleanAvatar) {
+    docData.avatarId = cleanAvatar;
+  }
+  if (payload.targetExam !== undefined) {
+    docData.targetExam = payload.targetExam.trim().slice(0, 60);
+  }
+  if (payload.seasonId !== undefined) {
+    docData.seasonId = payload.seasonId.slice(0, 24);
+  }
+  if (typeof payload.seasonXp === 'number') {
+    docData.seasonXp = Math.max(0, Math.min(1000000, Math.round(payload.seasonXp)));
+  }
+  if (payload.prevSeasonId !== undefined) {
+    docData.prevSeasonId = payload.prevSeasonId.slice(0, 24);
+  }
+  if (typeof payload.prevSeasonXp === 'number') {
+    docData.prevSeasonXp = Math.max(0, Math.min(1000000, Math.round(payload.prevSeasonXp)));
+  }
+  if (typeof payload.totalXp === 'number') {
+    docData.totalXp = Math.max(0, Math.min(1000000, Math.round(payload.totalXp)));
+  }
+  if (typeof payload.streakDays === 'number') {
+    docData.streakDays = Math.max(0, Math.min(3650, Math.round(payload.streakDays)));
+  }
+  if (Array.isArray(payload.unlockedBadgeIds)) {
+    docData.unlockedBadgeIds = payload.unlockedBadgeIds
+      .filter((x): x is string => typeof x === 'string')
+      .slice(0, 30);
+  }
+  if (typeof payload.testsCompletedTotal === 'number') {
+    docData.testsCompletedTotal = Math.max(0, Math.min(5000, Math.round(payload.testsCompletedTotal)));
+  }
+  if (Array.isArray(payload.recentTests)) {
+    docData.recentTestsJson = serializeRecentTests(payload.recentTests);
+  }
+
+  await setDoc(doc(db, 'publicProfiles', uid), docData, { merge: true });
 }
 
 export async function claimUniqueUsername(
@@ -346,6 +546,7 @@ export async function claimUniqueUsername(
           username: clean,
           displayName,
           email,
+          emailVerified: Boolean(user.emailVerified && !isInternalAuthEmail(email)),
           avatarId: 'focus_cat',
           ...(photoURL ? { photoURL } : {}),
           createdAt: serverTimestamp(),
@@ -356,19 +557,24 @@ export async function claimUniqueUsername(
           username: clean,
           displayName,
           email,
+          emailVerified: Boolean(user.emailVerified && !isInternalAuthEmail(email)),
           ...(photoURL ? { photoURL } : {}),
           updatedAt: serverTimestamp(),
         });
       }
 
-      tx.set(publicRef, {
-        uid: user.uid,
-        username: clean,
-        displayName,
-        avatarId: userSnap.exists() ? userSnap.data()?.avatarId || 'focus_cat' : 'focus_cat',
-        ...(photoURL ? { photoURL } : {}),
-        updatedAt: serverTimestamp(),
-      });
+      tx.set(
+        publicRef,
+        {
+          uid: user.uid,
+          username: clean,
+          displayName,
+          avatarId: userSnap.exists() ? userSnap.data()?.avatarId || 'focus_cat' : 'focus_cat',
+          ...(photoURL ? { photoURL } : {}),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     });
 
     await updateProfile(user, { displayName }).catch(() => undefined);
@@ -379,6 +585,7 @@ export async function claimUniqueUsername(
         username: clean,
         displayName,
         email,
+        emailVerified: Boolean(user.emailVerified && !isInternalAuthEmail(email)),
         photoURL: photoURL || undefined,
         avatarId: 'focus_cat',
       }
@@ -428,9 +635,8 @@ export async function updateMyProfile(
       }
 
       const userSnap = await tx.get(userRef);
-      const oldUsername = userSnap.exists()
-        ? (userSnap.data()?.username as string | undefined)
-        : undefined;
+      const oldData = userSnap.exists() ? userSnap.data() : undefined;
+      const oldUsername = oldData?.username as string | undefined;
 
       if (oldUsername && oldUsername !== cleanUsername) {
         tx.delete(doc(db, 'usernames', oldUsername));
@@ -444,11 +650,8 @@ export async function updateMyProfile(
         });
       }
 
-      const email = (
-        (userSnap.exists() ? userSnap.data()?.email : null) ||
-        user.email ||
-        usernameToAuthEmail(cleanUsername)
-      ).slice(0, 160);
+      const email = ((oldData?.email as string | undefined) || user.email || usernameToAuthEmail(cleanUsername)).slice(0, 160);
+      const phoneChanged = cleanPhone !== (oldData?.phone || '');
 
       if (!userSnap.exists()) {
         tx.set(userRef, {
@@ -456,9 +659,11 @@ export async function updateMyProfile(
           username: cleanUsername,
           displayName: cleanName,
           email,
+          emailVerified: Boolean(user.emailVerified && !isInternalAuthEmail(email)),
           photoURL: cleanPhoto,
           avatarId: cleanAvatar || 'focus_cat',
           phone: cleanPhone,
+          phoneVerified: false,
           address: cleanAddress,
           targetExam: cleanTargetExam,
           createdAt: serverTimestamp(),
@@ -471,20 +676,26 @@ export async function updateMyProfile(
           photoURL: cleanPhoto,
           avatarId: cleanAvatar || 'focus_cat',
           phone: cleanPhone,
+          ...(phoneChanged ? { phoneVerified: false } : {}),
           address: cleanAddress,
           targetExam: cleanTargetExam,
           updatedAt: serverTimestamp(),
         });
       }
 
-      tx.set(publicRef, {
-        uid: user.uid,
-        username: cleanUsername,
-        displayName: cleanName,
-        photoURL: cleanPhoto,
-        avatarId: cleanAvatar || 'focus_cat',
-        updatedAt: serverTimestamp(),
-      });
+      tx.set(
+        publicRef,
+        {
+          uid: user.uid,
+          username: cleanUsername,
+          displayName: cleanName,
+          photoURL: cleanPhoto,
+          avatarId: cleanAvatar || 'focus_cat',
+          targetExam: cleanTargetExam,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     });
 
     await updateProfile(user, { displayName: cleanName }).catch(() => undefined);
@@ -548,7 +759,11 @@ export async function signUpInstagramOrEmail(params: {
     const profile = await claimUniqueUsername(cred.user, cleanUsername, displayName);
     let verificationSent = false;
     if (hasRealEmail) {
-      await sendEmailVerification(cred.user)
+      const actionSettings =
+        typeof window !== 'undefined'
+          ? { url: window.location.origin, handleCodeInApp: false }
+          : undefined;
+      await sendEmailVerification(cred.user, actionSettings)
         .then(() => {
           verificationSent = true;
         })
@@ -829,25 +1044,316 @@ export async function sendPasswordResetForEmail(rawEmail: string): Promise<void>
   await sendPasswordResetEmail(auth, email);
 }
 
+async function tryAutoReauthenticateCurrentUser(user: User): Promise<boolean> {
+  try {
+    const unlocked = await unlockOwnerDeviceCredential();
+    if (unlocked?.uid === user.uid && unlocked.method === 'password' && unlocked.password && user.email) {
+      const cred = EmailAuthProvider.credential(user.email, unlocked.password);
+      await reauthenticateWithCredential(user, cred);
+      return true;
+    }
+  } catch {
+    // ignore reauth miss
+  }
+  return false;
+}
+
+function mapEmailVerificationError(err: unknown): Error {
+  const code = (err as { code?: string })?.code;
+  if (code === 'auth/too-many-requests') {
+    return new Error(
+      'Too many verification requests were sent recently. Please wait 2–5 minutes (check your Inbox & Spam for earlier links), or click "Verify Instantly with Google".'
+    );
+  }
+  if (code === 'auth/requires-recent-login') {
+    return new Error(
+      'Security check required: please sign out and sign in again once before changing or verifying a new email.'
+    );
+  }
+  if (code === 'auth/email-already-in-use') {
+    return new Error(
+      'This email is already linked to another Paper2CBT account. Sign in with that email or Continue with Google.'
+    );
+  }
+  if (code === 'auth/invalid-email') {
+    return new Error('Please enter a valid Email address.');
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return new Error(
+      'Email update before verification is disabled in Firebase Console. Enable Email/Password & Email Enumeration Protection settings or verify with Google.'
+    );
+  }
+  return err instanceof Error ? err : new Error('Could not send email verification link.');
+}
+
 export async function triggerRealEmailVerification(newRealEmail?: string): Promise<string> {
   const current = auth.currentUser;
   if (!current) throw new Error('Sign in required.');
-  const targetEmail = newRealEmail?.trim();
-  if (targetEmail && targetEmail !== current.email) {
-    await verifyBeforeUpdateEmail(current, targetEmail);
-    return `Verification link sent to ${targetEmail}. Open your inbox and verify to link this email!`;
+
+  await current.reload().catch(() => undefined);
+
+  const targetEmail = (newRealEmail || '').trim();
+  const currentEmail = (current.email || '').trim();
+  const actionSettings =
+    typeof window !== 'undefined'
+      ? { url: window.location.origin, handleCodeInApp: false }
+      : undefined;
+
+  // Already verified on current email! Sync immediately.
+  if (
+    current.emailVerified &&
+    !isInternalAuthEmail(currentEmail) &&
+    (!targetEmail || targetEmail.toLowerCase() === currentEmail.toLowerCase())
+  ) {
+    await updateDoc(doc(db, 'users', current.uid), {
+      email: currentEmail.slice(0, 160),
+      emailVerified: true,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+    return `Email ${currentEmail} is already verified!`;
   }
-  if (!current.email || isInternalAuthEmail(current.email)) {
-    throw new Error('Enter your real Email ID first so we can send a verification link.');
+
+  try {
+    if (targetEmail && targetEmail.toLowerCase() !== currentEmail.toLowerCase()) {
+      try {
+        await verifyBeforeUpdateEmail(current, targetEmail, actionSettings);
+      } catch (innerErr) {
+        const innerCode = (innerErr as { code?: string })?.code;
+        if (innerCode === 'auth/requires-recent-login') {
+          const ok = await tryAutoReauthenticateCurrentUser(current);
+          if (ok) {
+            await verifyBeforeUpdateEmail(current, targetEmail, actionSettings);
+          } else {
+            throw innerErr;
+          }
+        } else {
+          throw innerErr;
+        }
+      }
+      return `Verification link sent to ${targetEmail}. Open the link in your inbox (or Spam) and tap "Check".`;
+    }
+
+    if (!currentEmail || isInternalAuthEmail(currentEmail)) {
+      throw new Error('Enter your real Email ID first so we can send a verification link.');
+    }
+
+    await sendEmailVerification(current, actionSettings);
+    return `Verification link sent to ${currentEmail}. Open the link in your inbox (or Spam) then tap "Check".`;
+  } catch (err) {
+    throw mapEmailVerificationError(err);
   }
-  await sendEmailVerification(current);
-  return `Verification link sent to ${current.email}. Check your inbox (and Spam) then tap "Check".`;
+}
+
+export async function instantVerifyEmailViaGoogle(): Promise<{ user: User; message: string }> {
+  const current = auth.currentUser;
+  if (!current) throw new Error('Sign in required.');
+  try {
+    const res = await linkWithPopup(current, googleProvider);
+    await res.user.reload().catch(() => undefined);
+    const verifiedEmail = (res.user.email || current.email || '').slice(0, 160);
+    await updateDoc(doc(db, 'users', res.user.uid), {
+      ...(verifiedEmail ? { email: verifiedEmail } : {}),
+      emailVerified: Boolean(res.user.emailVerified),
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+    return {
+      user: res.user,
+      message: res.user.emailVerified
+        ? `Verified via Google (${verifiedEmail})!`
+        : 'Google account linked.',
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/provider-already-linked') {
+      const res = await signInWithPopup(auth, googleProvider);
+      await res.user.reload().catch(() => undefined);
+      await updateDoc(doc(db, 'users', res.user.uid), {
+        email: (res.user.email || '').slice(0, 160),
+        emailVerified: Boolean(res.user.emailVerified),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+      return {
+        user: res.user,
+        message: `Synced verified Google email (${res.user.email})!`,
+      };
+    }
+    if (code === 'auth/credential-already-in-use') {
+      throw new Error(
+        'That Google account is already linked to another login. Sign out and use "Continue with Google" to open that account directly.'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error('Google verification popup was closed.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Popup blocked by browser. Allow popups for this site and retry.');
+    }
+    throw err;
+  }
 }
 
 export async function reloadAuthUser(): Promise<User | null> {
   if (!auth.currentUser) return null;
   await auth.currentUser.reload();
-  return auth.currentUser;
+  const u = auth.currentUser;
+  if (u.emailVerified && u.email && !isInternalAuthEmail(u.email)) {
+    await updateDoc(doc(db, 'users', u.uid), {
+      email: u.email.slice(0, 160),
+      emailVerified: true,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
+  return u;
+}
+
+// --- Real Firebase Phone OTP Verification ---
+let activePhoneRecaptcha: RecaptchaVerifier | null = null;
+
+export interface PendingPhoneVerification {
+  normalizedPhone: string;
+  confirm: (otpCode: string) => Promise<void>;
+}
+
+export function normalizePhoneE164(raw: string): string {
+  const trimmed = raw.trim().replace(/[\s\-()]/g, '');
+  if (!trimmed) {
+    throw new Error('Please enter a phone number.');
+  }
+  if (trimmed.startsWith('+')) {
+    if (!/^\+[1-9]\d{7,14}$/.test(trimmed)) {
+      throw new Error('Enter phone number in international format, e.g. +919876543210.');
+    }
+    return trimmed;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 10) {
+    return `+91${digits}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return `+${digits}`;
+  }
+  throw new Error('Enter a valid 10-digit mobile number or include country code like +91...');
+}
+
+export function clearPhoneRecaptcha(): void {
+  if (activePhoneRecaptcha) {
+    try {
+      activePhoneRecaptcha.clear();
+    } catch {
+      // ignore cleanup error
+    }
+    activePhoneRecaptcha = null;
+  }
+}
+
+export async function sendPhoneVerificationOtp(
+  rawPhone: string,
+  containerId: string
+): Promise<PendingPhoneVerification> {
+  const current = auth.currentUser;
+  if (!current) throw new Error('Sign in required.');
+  const normalizedPhone = normalizePhoneE164(rawPhone);
+
+  clearPhoneRecaptcha();
+  const container = typeof document !== 'undefined' ? document.getElementById(containerId) : null;
+  if (!container) {
+    throw new Error('Verification widget container missing. Please reopen Profile and try again.');
+  }
+  container.innerHTML = '';
+
+  const verifier = new RecaptchaVerifier(auth, containerId, {
+    size: 'invisible',
+  });
+  activePhoneRecaptcha = verifier;
+
+  try {
+    const confirmationResult = await linkWithPhoneNumber(current, normalizedPhone, verifier);
+    return {
+      normalizedPhone,
+      confirm: async (otpCode: string) => {
+        await confirmationResult.confirm(otpCode.trim());
+      },
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/provider-already-linked') {
+      try {
+        const provider = new PhoneAuthProvider(auth);
+        const verificationId = await provider.verifyPhoneNumber(normalizedPhone, verifier);
+        return {
+          normalizedPhone,
+          confirm: async (otpCode: string) => {
+            const cred = PhoneAuthProvider.credential(verificationId, otpCode.trim());
+            await updatePhoneNumber(current, cred);
+          },
+        };
+      } catch (innerErr) {
+        clearPhoneRecaptcha();
+        throw mapPhoneAuthError(innerErr);
+      }
+    }
+    clearPhoneRecaptcha();
+    throw mapPhoneAuthError(err);
+  }
+}
+
+function mapPhoneAuthError(err: unknown): Error {
+  const code = (err as { code?: string })?.code;
+  if (code === 'auth/operation-not-allowed' || code === 'auth/billing-not-enabled') {
+    return new Error(
+      'SMS OTP requires Firebase Console → Authentication → Sign-in method → Phone enabled (note: Firebase live SMS requires Blaze plan or Console Test Phone Numbers).'
+    );
+  }
+  if (code === 'auth/too-many-requests' || code === 'auth/quota-exceeded') {
+    return new Error('SMS quota or rate limit reached temporarily. Please try again after a few minutes.');
+  }
+  if (code === 'auth/credential-already-in-use' || code === 'auth/phone-number-already-exists') {
+    return new Error('This phone number is already verified on another account.');
+  }
+  if (code === 'auth/invalid-phone-number') {
+    return new Error('Invalid phone number format. Include country code like +919876543210.');
+  }
+  if (code === 'auth/captcha-check-failed' || code === 'auth/unauthorized-domain') {
+    return new Error(
+      'Domain not authorized for Phone reCAPTCHA. Add this domain under Firebase Console → Auth → Settings → Authorized domains.'
+    );
+  }
+  if (code === 'auth/requires-recent-login') {
+    return new Error('Security check: please sign out and sign in once, then verify your phone number.');
+  }
+  return err instanceof Error ? err : new Error('Unable to send phone OTP.');
+}
+
+export async function confirmPhoneVerificationOtp(
+  pending: PendingPhoneVerification,
+  otpCode: string
+): Promise<UserProfile | null> {
+  const current = auth.currentUser;
+  if (!current) throw new Error('Sign in required.');
+  const cleanOtp = otpCode.trim();
+  if (!/^\d{4,8}$/.test(cleanOtp)) {
+    throw new Error('Enter the 6-digit SMS verification code.');
+  }
+  try {
+    await pending.confirm(cleanOtp);
+    clearPhoneRecaptcha();
+    await current.reload().catch(() => undefined);
+    await updateDoc(doc(db, 'users', current.uid), {
+      phone: pending.normalizedPhone.slice(0, 20),
+      phoneVerified: true,
+      updatedAt: serverTimestamp(),
+    });
+    return getUserProfile(current.uid);
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/invalid-verification-code') {
+      throw new Error('Incorrect OTP code. Double-check the SMS and try again.');
+    }
+    if (code === 'auth/code-expired') {
+      throw new Error('OTP code expired. Tap "Send OTP" to request a fresh code.');
+    }
+    throw err instanceof Error ? err : new Error('Phone verification failed.');
+  }
 }
 
 export async function signInWithGoogle(trustOwnerDevice = true): Promise<User> {
@@ -893,6 +1399,7 @@ export async function upsertUserProfile(user: User): Promise<void> {
   const ref = doc(db, 'users', user.uid);
   const displayName = (user.displayName || 'Aspirant').slice(0, 80);
   const email = (user.email || 'user@paper2cbt.app').slice(0, 160);
+  const emailVerified = Boolean(user.emailVerified && !isInternalAuthEmail(email));
   const photoURL = sanitizePhotoUrl(user.photoURL);
 
   try {
@@ -902,6 +1409,7 @@ export async function upsertUserProfile(user: User): Promise<void> {
         uid: user.uid,
         displayName,
         email,
+        emailVerified,
         avatarId: 'focus_cat',
         ...(photoURL ? { photoURL } : {}),
         createdAt: serverTimestamp(),
@@ -914,11 +1422,19 @@ export async function upsertUserProfile(user: User): Promise<void> {
       });
     } else {
       const existingData = existingSnap.data();
+      if (emailVerified && (!existingData.emailVerified || existingData.email !== email)) {
+        await updateDoc(ref, {
+          email,
+          emailVerified: true,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
       await syncPublicProfile(user.uid, {
         username: existingData.username,
         displayName: existingData.displayName || displayName,
         photoURL: existingData.photoURL || photoURL,
         avatarId: existingData.avatarId || 'focus_cat',
+        ...(existingData.targetExam ? { targetExam: existingData.targetExam } : {}),
       });
     }
   } catch (error) {
@@ -926,8 +1442,30 @@ export async function upsertUserProfile(user: User): Promise<void> {
   }
 }
 
-function toSafeId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+function serializeSectionsJson(sections?: TestSection[]): string | undefined {
+  if (!sections || sections.length === 0) return undefined;
+  const clean = sections.slice(0, 40).map((s) => ({
+    id: (s.id || '').slice(0, 40),
+    name: (s.name || 'Section').slice(0, 60),
+    startQuestion: Math.max(1, Math.round(s.startQuestion)),
+    endQuestion: Math.max(1, Math.round(s.endQuestion)),
+  }));
+  const json = JSON.stringify(clean);
+  return json.length <= 8000 ? json : undefined;
+}
+
+function serializeChallengeMetaJson(meta?: ChallengeDuelMeta): string | undefined {
+  if (!meta) return undefined;
+  const json = JSON.stringify({
+    challengeId: toSafeId(meta.challengeId),
+    challengerUid: toSafeId(meta.challengerUid),
+    challengerName: (meta.challengerName || 'Aspirant').slice(0, 80),
+    challengerScore: Number(meta.challengerScore) || 0,
+    challengerMaxScore: Number(meta.challengerMaxScore) || 0,
+    challengerAccuracyPercent: Number(meta.challengerAccuracyPercent) || 0,
+    challengerTimeSec: Math.max(0, Math.round(meta.challengerTimeSec || 0)),
+  });
+  return json.length <= 1500 ? json : undefined;
 }
 
 export async function saveTestAttemptToCloud(attempt: TestAttemptRecord): Promise<void> {
@@ -935,6 +1473,8 @@ export async function saveTestAttemptToCloud(attempt: TestAttemptRecord): Promis
   if (!uid) return;
   const id = toSafeId(attempt.id);
   const path = `testAttempts/${id}`;
+  const sectionsJson = serializeSectionsJson(attempt.sections);
+  const challengeMetaJson = serializeChallengeMetaJson(attempt.challengeMeta);
   try {
     await setDoc(doc(db, 'testAttempts', id), {
       id,
@@ -945,6 +1485,11 @@ export async function saveTestAttemptToCloud(attempt: TestAttemptRecord): Promis
       durationMinutes: Math.max(1, Math.min(600, Math.round(attempt.durationMinutes))),
       marksCorrect: Math.max(0, Math.min(100, attempt.marksCorrect)),
       marksNegative: Math.max(0, Math.min(100, attempt.marksNegative)),
+      ...(sectionsJson ? { sectionsJson } : {}),
+      ...(attempt.publicTestId ? { publicTestId: toSafeId(attempt.publicTestId) } : {}),
+      ...(attempt.stream ? { stream: attempt.stream.slice(0, 30) } : {}),
+      ...(attempt.challengeId ? { challengeId: toSafeId(attempt.challengeId) } : {}),
+      ...(challengeMetaJson ? { challengeMetaJson } : {}),
       status: attempt.status,
       answers: attempt.answers.slice(0, 300),
       markedForReview: attempt.markedForReview.slice(0, 300),
@@ -1005,6 +1550,11 @@ export async function fetchUserAttemptsFromCloud(uid: string): Promise<TestAttem
         data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
       const updatedAtMs =
         data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : createdAtMs;
+      const parsedSections = parseJsonSafe<TestSection[]>(data.sectionsJson, []);
+      const parsedChallengeMeta = parseJsonSafe<ChallengeDuelMeta | undefined>(
+        data.challengeMetaJson,
+        undefined
+      );
       return {
         id: data.id || d.id,
         ownerId: data.ownerId,
@@ -1014,6 +1564,17 @@ export async function fetchUserAttemptsFromCloud(uid: string): Promise<TestAttem
         durationMinutes: data.durationMinutes,
         marksCorrect: data.marksCorrect,
         marksNegative: data.marksNegative,
+        ...(parsedSections.length > 0 ? { sections: parsedSections } : {}),
+        ...(typeof data.publicTestId === 'string' && data.publicTestId
+          ? { publicTestId: data.publicTestId }
+          : {}),
+        ...(typeof data.stream === 'string' && data.stream
+          ? { stream: data.stream as ExamStream }
+          : {}),
+        ...(typeof data.challengeId === 'string' && data.challengeId
+          ? { challengeId: data.challengeId }
+          : {}),
+        ...(parsedChallengeMeta?.challengeId ? { challengeMeta: parsedChallengeMeta } : {}),
         status: data.status,
         answers: data.answers || [],
         markedForReview: data.markedForReview || [],
@@ -1047,6 +1608,33 @@ export async function deleteAttemptFromCloud(attemptId: string): Promise<void> {
   }
 }
 
+function mapDocToLeaderboardEntry(id: string, data: Record<string, unknown>): LeaderboardEntryRecord {
+  const createdAtMs =
+    data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
+  return {
+    id: (typeof data.id === 'string' && data.id) || id,
+    ownerId: String(data.ownerId || ''),
+    attemptId: String(data.attemptId || ''),
+    displayName: String(data.displayName || 'Aspirant'),
+    testTitle: String(data.testTitle || 'Mock Test'),
+    ...(typeof data.publicTestId === 'string' && data.publicTestId
+      ? { publicTestId: data.publicTestId }
+      : {}),
+    ...(typeof data.stream === 'string' && data.stream
+      ? { stream: data.stream as ExamStream }
+      : {}),
+    totalQuestions: Number(data.totalQuestions) || 1,
+    correctCount: Number(data.correctCount) || 0,
+    wrongCount: Number(data.wrongCount) || 0,
+    score: Number(data.score) || 0,
+    maxScore: Number(data.maxScore) || 0,
+    accuracyPercent: Number(data.accuracyPercent) || 0,
+    totalTimeSec: Number(data.totalTimeSec) || 0,
+    isPublic: true,
+    createdAtMs,
+  };
+}
+
 export async function publishToLeaderboardInCloud(
   attempt: TestAttemptRecord,
   displayName: string
@@ -1058,13 +1646,23 @@ export async function publishToLeaderboardInCloud(
   const entryId = toSafeId(`lb_${attempt.id}`);
   const path = `leaderboardEntries/${entryId}`;
   const cleanName = (displayName.trim() || 'Aspirant').slice(0, 60);
+  const ref = doc(db, 'leaderboardEntries', entryId);
+
   try {
-    await setDoc(doc(db, 'leaderboardEntries', entryId), {
+    // Guard against update:false rule failure if entry was already published from another device
+    const existingSnap = await getDoc(ref).catch(() => null);
+    if (existingSnap?.exists()) {
+      return mapDocToLeaderboardEntry(existingSnap.id, existingSnap.data() as Record<string, unknown>);
+    }
+
+    await setDoc(ref, {
       id: entryId,
       ownerId: uid,
       attemptId: toSafeId(attempt.id),
       displayName: cleanName,
       testTitle: attempt.testTitle.slice(0, 120),
+      ...(attempt.publicTestId ? { publicTestId: toSafeId(attempt.publicTestId) } : {}),
+      ...(attempt.stream ? { stream: attempt.stream.slice(0, 30) } : {}),
       totalQuestions: Math.round(attempt.totalQuestions),
       correctCount: Math.round(attempt.correctCount),
       wrongCount: Math.round(attempt.wrongCount),
@@ -1081,6 +1679,8 @@ export async function publishToLeaderboardInCloud(
       attemptId: toSafeId(attempt.id),
       displayName: cleanName,
       testTitle: attempt.testTitle,
+      ...(attempt.publicTestId ? { publicTestId: toSafeId(attempt.publicTestId) } : {}),
+      ...(attempt.stream ? { stream: attempt.stream } : {}),
       totalQuestions: attempt.totalQuestions,
       correctCount: attempt.correctCount,
       wrongCount: attempt.wrongCount,
@@ -1103,32 +1703,71 @@ export async function fetchLeaderboardFromCloud(): Promise<LeaderboardEntryRecor
       collection(db, path),
       where('isPublic', '==', true),
       orderBy('score', 'desc'),
-      limit(50)
+      limit(120)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const createdAtMs =
-        data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
-      return {
-        id: data.id || d.id,
-        ownerId: data.ownerId,
-        attemptId: data.attemptId,
-        displayName: data.displayName,
-        testTitle: data.testTitle,
-        totalQuestions: data.totalQuestions,
-        correctCount: data.correctCount,
-        wrongCount: data.wrongCount,
-        score: data.score,
-        maxScore: data.maxScore,
-        accuracyPercent: data.accuracyPercent,
-        totalTimeSec: data.totalTimeSec,
-        isPublic: true,
-        createdAtMs,
-      } satisfies LeaderboardEntryRecord;
-    });
+    return snap.docs.map((d) => mapDocToLeaderboardEntry(d.id, d.data() as Record<string, unknown>));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchGlobalXpLeaderboard(seasonId: string): Promise<PublicProfile[]> {
+  if (!auth.currentUser) return [];
+  const path = 'publicProfiles';
+  try {
+    try {
+      const q = query(
+        collection(db, path),
+        where('seasonId', '==', seasonId),
+        orderBy('seasonXp', 'desc'),
+        limit(60)
+      );
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        return snap.docs.map((d) =>
+          mapDocToPublicProfile(d.id, d.data() as Record<string, unknown>)
+        );
+      }
+    } catch {
+      // Composite index may not exist; fallback gracefully below
+    }
+
+    const snap = await getDocs(query(collection(db, path), limit(120)));
+    const all = snap.docs.map((d) => {
+      const prof = mapDocToPublicProfile(d.id, d.data() as Record<string, unknown>);
+      if (prof.seasonId !== seasonId) {
+        return { ...prof, seasonXp: 0, totalXp: 0 };
+      }
+      return prof;
+    });
+    return all.sort(
+      (a, b) =>
+        (b.seasonXp ?? 0) - (a.seasonXp ?? 0) ||
+        (b.streakDays ?? 0) - (a.streakDays ?? 0)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchStudentLeaderboardEntries(uid: string): Promise<LeaderboardEntryRecord[]> {
+  if (!auth.currentUser) return [];
+  const safeUid = toSafeId(uid);
+  try {
+    const q = query(
+      collection(db, 'leaderboardEntries'),
+      where('isPublic', '==', true),
+      where('ownerId', '==', safeUid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapDocToLeaderboardEntry(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch {
+    const all = await fetchLeaderboardFromCloud().catch(() => []);
+    return all.filter((e) => e.ownerId === safeUid);
   }
 }
 
@@ -1137,8 +1776,8 @@ export async function removeLeaderboardEntryFromCloud(entryId: string): Promise<
   const path = `leaderboardEntries/${id}`;
   try {
     await deleteDoc(doc(db, 'leaderboardEntries', id));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch {
+    // ignore if leaderboard entry did not exist
   }
 }
 
@@ -1188,3 +1827,537 @@ export async function saveUserProgressToCloud(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+// =========================================================================
+// Public Mock Tests Hub (Admin Upload & Student Attempt)
+// =========================================================================
+
+async function recompressDataUrlForCloud(dataUrl: string, maxBytes = 150000): Promise<string> {
+  if (dataUrl.length <= maxBytes || typeof document === 'undefined') return dataUrl;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 1100;
+      const scale = img.width > maxW ? maxW / img.width : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const q78 = canvas.toDataURL('image/jpeg', 0.78);
+      if (q78.length <= maxBytes) {
+        resolve(q78);
+        return;
+      }
+      resolve(canvas.toDataURL('image/jpeg', 0.65));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+interface CompactSlidePayload {
+  index: number;
+  questionNumber: number;
+  pageNumber: number;
+  sectionName?: string;
+  imageDataUrl: string;
+}
+
+export async function publishPublicTestToCloud(params: {
+  testId?: string;
+  testTitle: string;
+  stream: ExamStream;
+  institution: string;
+  publishedBy: string;
+  bestFor: string;
+  durationMinutes: number;
+  marksCorrect: number;
+  marksNegative: number;
+  sections?: TestSection[];
+  slides: QuestionSlide[];
+  answerKey: AnswerOption[];
+}): Promise<PublicTestRecord> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  await user.reload().catch(() => undefined);
+
+  if (!isVerifiedAdminUser(user)) {
+    throw new Error(
+      'Public test publishing requires verified Admin login with shivangswaraj@gmail.com. Verify your email or sign in with Google using shivangswaraj@gmail.com.'
+    );
+  }
+
+  if (!params.slides || params.slides.length === 0) {
+    throw new Error('At least 1 question slide is required to publish.');
+  }
+
+  const testId = toSafeId(params.testId || `pub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+  // Compress & pack slides into chunks <= 820KB each so Firestore never rejects payload size
+  const compactSlides: CompactSlidePayload[] = [];
+  for (let i = 0; i < params.slides.length; i++) {
+    const s = params.slides[i];
+    const compactImg = await recompressDataUrlForCloud(s.imageDataUrl);
+    compactSlides.push({
+      index: i,
+      questionNumber: s.questionNumber,
+      pageNumber: s.pageNumber,
+      ...(s.sectionName ? { sectionName: s.sectionName.slice(0, 60) } : {}),
+      imageDataUrl: compactImg,
+    });
+  }
+
+  const chunks: CompactSlidePayload[][] = [];
+  let currentBatch: CompactSlidePayload[] = [];
+  for (const slide of compactSlides) {
+    const candidate = [...currentBatch, slide];
+    if (currentBatch.length > 0 && (candidate.length > 5 || JSON.stringify(candidate).length > 820000)) {
+      chunks.push(currentBatch);
+      currentBatch = [slide];
+    } else {
+      currentBatch = candidate;
+    }
+  }
+  if (currentBatch.length > 0) chunks.push(currentBatch);
+
+  const normalizedKey: AnswerOption[] = Array.from(
+    { length: compactSlides.length },
+    (_, i) => params.answerKey[i] || ''
+  );
+  const hasAnswerKey = normalizedKey.some((k) => k !== '');
+  const sectionsJson = serializeSectionsJson(params.sections);
+
+  try {
+    // 1. Metadata doc
+    const metaPayload = {
+      id: testId,
+      ownerId: user.uid,
+      testTitle: params.testTitle.trim().slice(0, 120) || 'Public Mock Test',
+      stream: params.stream,
+      institution: params.institution.trim().slice(0, 100),
+      publishedBy: params.publishedBy.trim().slice(0, 60) || 'Admin',
+      bestFor: params.bestFor.trim().slice(0, 140),
+      totalQuestions: compactSlides.length,
+      durationMinutes: Math.max(1, Math.min(600, Math.round(params.durationMinutes))),
+      marksCorrect: Math.max(0, Math.min(100, Number(params.marksCorrect) || 4)),
+      marksNegative: Math.max(0, Math.min(100, Number(params.marksNegative) || 0)),
+      ...(sectionsJson ? { sectionsJson } : {}),
+      chunkCount: chunks.length,
+      hasAnswerKey,
+      isPublished: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(doc(db, 'publicTests', testId), metaPayload);
+
+    // 2. Slide chunks
+    for (let i = 0; i < chunks.length; i++) {
+      await setDoc(doc(db, 'publicTests', testId, 'slideChunks', `chunk_${i}`), {
+        testId,
+        chunkIndex: i,
+        slidesJson: JSON.stringify(chunks[i]),
+      });
+    }
+
+    // 3. Official answer key
+    await setDoc(doc(db, 'publicTests', testId, 'answerKey', 'key'), {
+      testId,
+      answerKey: normalizedKey,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      id: testId,
+      ownerId: user.uid,
+      testTitle: metaPayload.testTitle,
+      stream: metaPayload.stream,
+      institution: metaPayload.institution,
+      publishedBy: metaPayload.publishedBy,
+      bestFor: metaPayload.bestFor,
+      totalQuestions: metaPayload.totalQuestions,
+      durationMinutes: metaPayload.durationMinutes,
+      marksCorrect: metaPayload.marksCorrect,
+      marksNegative: metaPayload.marksNegative,
+      ...(params.sections?.length ? { sections: params.sections } : {}),
+      chunkCount: chunks.length,
+      hasAnswerKey,
+      isPublished: true,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `publicTests/${testId}`);
+  }
+}
+
+export async function fetchPublicTestsFromCloud(): Promise<PublicTestRecord[]> {
+  const path = 'publicTests';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isPublished', '==', true),
+      limit(80)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const createdAtMs =
+          data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
+        const updatedAtMs =
+          data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : createdAtMs;
+        const sections = parseJsonSafe<TestSection[]>(data.sectionsJson, []);
+        return {
+          id: data.id || d.id,
+          ownerId: data.ownerId,
+          testTitle: data.testTitle || 'Public Test',
+          stream: (data.stream as ExamStream) || 'Other',
+          institution: data.institution || '',
+          publishedBy: data.publishedBy || 'Admin',
+          bestFor: data.bestFor || '',
+          totalQuestions: Number(data.totalQuestions) || 1,
+          durationMinutes: Number(data.durationMinutes) || 60,
+          marksCorrect: Number(data.marksCorrect) ?? 4,
+          marksNegative: Number(data.marksNegative) ?? 1,
+          ...(sections.length > 0 ? { sections } : {}),
+          chunkCount: Number(data.chunkCount) || 1,
+          hasAnswerKey: Boolean(data.hasAnswerKey),
+          isPublished: Boolean(data.isPublished),
+          createdAtMs,
+          updatedAtMs,
+        } satisfies PublicTestRecord;
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchPublicTestSlidesFromCloud(testId: string): Promise<QuestionSlide[]> {
+  const safeId = toSafeId(testId);
+  const path = `publicTests/${safeId}/slideChunks`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'publicTests', safeId, 'slideChunks'), where('testId', '==', safeId))
+    );
+    const chunks = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          chunkIndex: Number(data.chunkIndex) || 0,
+          slides: parseJsonSafe<CompactSlidePayload[]>(data.slidesJson, []),
+        };
+      })
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+
+    const out: QuestionSlide[] = [];
+    for (const c of chunks) {
+      for (const s of c.slides) {
+        const idx = out.length;
+        out.push({
+          index: typeof s.index === 'number' ? s.index : idx,
+          questionNumber: s.questionNumber || idx + 1,
+          pageNumber: s.pageNumber || 1,
+          box: { ymin: 0, xmin: 0, ymax: 1000, xmax: 1000 },
+          parts: [],
+          imageDataUrl: s.imageDataUrl,
+          ...(s.sectionName ? { sectionName: s.sectionName } : {}),
+        });
+      }
+    }
+    return out;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchPublicTestAnswerKeyFromCloud(testId: string): Promise<AnswerOption[]> {
+  const safeId = toSafeId(testId);
+  const path = `publicTests/${safeId}/answerKey/key`;
+  try {
+    const snap = await getDoc(doc(db, 'publicTests', safeId, 'answerKey', 'key'));
+    if (!snap.exists()) return [];
+    const data = snap.data();
+    return Array.isArray(data.answerKey) ? (data.answerKey as AnswerOption[]) : [];
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function deletePublicTestFromCloud(testId: string, chunkCount = 20): Promise<void> {
+  const safeId = toSafeId(testId);
+  const path = `publicTests/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'publicTests', safeId, 'answerKey', 'key')).catch(() => undefined);
+    for (let i = 0; i < Math.max(1, chunkCount); i++) {
+      await deleteDoc(doc(db, 'publicTests', safeId, 'slideChunks', `chunk_${i}`)).catch(() => undefined);
+    }
+    await deleteDoc(doc(db, 'publicTests', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// =========================================================================
+// 1v1 Test Challenges & Profile-Attemptable Papers
+// =========================================================================
+
+function mapDocToTestChallenge(id: string, data: Record<string, unknown>): TestChallengeRecord {
+  const createdAtMs =
+    data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
+  const updatedAtMs =
+    data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : createdAtMs;
+  const sections = parseJsonSafe<TestSection[]>(data.sectionsJson, []);
+  return {
+    id: (typeof data.id === 'string' && data.id) || id,
+    ownerId: String(data.ownerId || ''),
+    attemptId: String(data.attemptId || ''),
+    creatorDisplayName: String(data.creatorDisplayName || 'Aspirant'),
+    ...(typeof data.creatorUsername === 'string' && data.creatorUsername
+      ? { creatorUsername: data.creatorUsername }
+      : {}),
+    testTitle: String(data.testTitle || 'Mock Test'),
+    ...(typeof data.stream === 'string' && data.stream
+      ? { stream: data.stream as ExamStream }
+      : {}),
+    ...(typeof data.publicTestId === 'string' && data.publicTestId
+      ? { publicTestId: data.publicTestId }
+      : {}),
+    totalQuestions: Number(data.totalQuestions) || 1,
+    durationMinutes: Number(data.durationMinutes) || 60,
+    marksCorrect: Number(data.marksCorrect) ?? 4,
+    marksNegative: Number(data.marksNegative) ?? 1,
+    ...(sections.length > 0 ? { sections } : {}),
+    creatorScore: Number(data.creatorScore) || 0,
+    creatorMaxScore: Number(data.creatorMaxScore) || 0,
+    creatorAccuracyPercent: Number(data.creatorAccuracyPercent) || 0,
+    creatorTimeSec: Number(data.creatorTimeSec) || 0,
+    answerKey: Array.isArray(data.answerKey) ? (data.answerKey as AnswerOption[]) : [],
+    chunkCount: Number(data.chunkCount) || 0,
+    isPublic: Boolean(data.isPublic),
+    createdAtMs,
+    updatedAtMs,
+  };
+}
+
+export async function publishTestChallengeToCloud(params: {
+  attempt: TestAttemptRecord;
+  slides: QuestionSlide[];
+  creatorDisplayName: string;
+  creatorUsername?: string;
+}): Promise<TestChallengeRecord> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in required to host a 1v1 challenge.');
+
+  const { attempt, slides } = params;
+  const challengeId = toSafeId(`ch_${attempt.id}`);
+  const path = `testChallenges/${challengeId}`;
+  const docRef = doc(db, 'testChallenges', challengeId);
+
+  try {
+    const existingSnap = await getDoc(docRef).catch(() => null);
+    if (existingSnap?.exists()) {
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      if (
+        existingData.ownerId === user.uid &&
+        Number(existingData.creatorScore) === attempt.score &&
+        Number(existingData.chunkCount || 0) >= (slides.length > 0 ? 1 : 0)
+      ) {
+        return mapDocToTestChallenge(existingSnap.id, existingData);
+      }
+    }
+
+    const chunks: CompactSlidePayload[][] = [];
+    if (!attempt.publicTestId && slides.length > 0) {
+      const compactSlides: CompactSlidePayload[] = [];
+      for (let i = 0; i < slides.length; i++) {
+        const s = slides[i];
+        const compactImg = await recompressDataUrlForCloud(s.imageDataUrl);
+        compactSlides.push({
+          index: i,
+          questionNumber: s.questionNumber,
+          pageNumber: s.pageNumber,
+          ...(s.sectionName ? { sectionName: s.sectionName.slice(0, 60) } : {}),
+          imageDataUrl: compactImg,
+        });
+      }
+
+      let batch: CompactSlidePayload[] = [];
+      for (const slide of compactSlides) {
+        const candidate = [...batch, slide];
+        if (batch.length > 0 && (candidate.length > 5 || JSON.stringify(candidate).length > 820000)) {
+          chunks.push(batch);
+          batch = [slide];
+        } else {
+          batch = candidate;
+        }
+      }
+      if (batch.length > 0) chunks.push(batch);
+    }
+
+    const sectionsJson = serializeSectionsJson(attempt.sections);
+    const cleanCreatorName = (params.creatorDisplayName.trim() || 'Aspirant').slice(0, 80);
+    const cleanUsername = params.creatorUsername ? normalizeUsername(params.creatorUsername) : '';
+    const existingCreatedAt = existingSnap?.exists()
+      ? existingSnap.data()?.createdAt || serverTimestamp()
+      : serverTimestamp();
+
+    const metaPayload: Record<string, unknown> = {
+      id: challengeId,
+      ownerId: user.uid,
+      attemptId: toSafeId(attempt.id),
+      creatorDisplayName: cleanCreatorName,
+      ...(cleanUsername ? { creatorUsername: cleanUsername.slice(0, 30) } : {}),
+      testTitle: attempt.testTitle.slice(0, 120),
+      ...(attempt.stream ? { stream: attempt.stream.slice(0, 30) } : {}),
+      ...(attempt.publicTestId ? { publicTestId: toSafeId(attempt.publicTestId) } : {}),
+      totalQuestions: Math.max(1, Math.min(300, Math.round(attempt.totalQuestions))),
+      durationMinutes: Math.max(1, Math.min(600, Math.round(attempt.durationMinutes))),
+      marksCorrect: Math.max(0, Math.min(100, attempt.marksCorrect)),
+      marksNegative: Math.max(0, Math.min(100, attempt.marksNegative)),
+      ...(sectionsJson ? { sectionsJson } : {}),
+      creatorScore: attempt.score,
+      creatorMaxScore: attempt.maxScore,
+      creatorAccuracyPercent: attempt.accuracyPercent,
+      creatorTimeSec: Math.max(0, Math.round(attempt.totalTimeSec)),
+      answerKey: attempt.answerKey.slice(0, 300),
+      chunkCount: chunks.length,
+      isPublic: true,
+      createdAt: existingCreatedAt,
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(docRef, metaPayload);
+
+    for (let i = 0; i < chunks.length; i++) {
+      await setDoc(doc(db, 'testChallenges', challengeId, 'slideChunks', `chunk_${i}`), {
+        challengeId,
+        chunkIndex: i,
+        slidesJson: JSON.stringify(chunks[i]),
+      });
+    }
+
+    return {
+      id: challengeId,
+      ownerId: user.uid,
+      attemptId: toSafeId(attempt.id),
+      creatorDisplayName: cleanCreatorName,
+      ...(cleanUsername ? { creatorUsername: cleanUsername } : {}),
+      testTitle: attempt.testTitle,
+      ...(attempt.stream ? { stream: attempt.stream } : {}),
+      ...(attempt.publicTestId ? { publicTestId: attempt.publicTestId } : {}),
+      totalQuestions: attempt.totalQuestions,
+      durationMinutes: attempt.durationMinutes,
+      marksCorrect: attempt.marksCorrect,
+      marksNegative: attempt.marksNegative,
+      ...(attempt.sections?.length ? { sections: attempt.sections } : {}),
+      creatorScore: attempt.score,
+      creatorMaxScore: attempt.maxScore,
+      creatorAccuracyPercent: attempt.accuracyPercent,
+      creatorTimeSec: attempt.totalTimeSec,
+      answerKey: attempt.answerKey.slice(0, 300),
+      chunkCount: chunks.length,
+      isPublic: true,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchTestChallengeFromCloud(challengeId: string): Promise<TestChallengeRecord | null> {
+  const safeId = toSafeId(challengeId);
+  const path = `testChallenges/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'testChallenges', safeId));
+    if (!snap.exists()) return null;
+    return mapDocToTestChallenge(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchUserChallengesFromCloud(ownerUid: string): Promise<TestChallengeRecord[]> {
+  if (!auth.currentUser) return [];
+  const safeUid = toSafeId(ownerUid);
+  const path = 'testChallenges';
+  try {
+    const q = query(
+      collection(db, path),
+      where('isPublic', '==', true),
+      where('ownerId', '==', safeUid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapDocToTestChallenge(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchChallengeSlidesFromCloud(challengeId: string): Promise<QuestionSlide[]> {
+  const safeId = toSafeId(challengeId);
+  const path = `testChallenges/${safeId}/slideChunks`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'testChallenges', safeId, 'slideChunks'), where('challengeId', '==', safeId))
+    );
+    const chunks = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          chunkIndex: Number(data.chunkIndex) || 0,
+          slides: parseJsonSafe<CompactSlidePayload[]>(data.slidesJson, []),
+        };
+      })
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+
+    const out: QuestionSlide[] = [];
+    for (const c of chunks) {
+      for (const s of c.slides) {
+        const idx = out.length;
+        out.push({
+          index: typeof s.index === 'number' ? s.index : idx,
+          questionNumber: s.questionNumber || idx + 1,
+          pageNumber: s.pageNumber || 1,
+          box: { ymin: 0, xmin: 0, ymax: 1000, xmax: 1000 },
+          parts: [],
+          imageDataUrl: s.imageDataUrl,
+          ...(s.sectionName ? { sectionName: s.sectionName } : {}),
+        });
+      }
+    }
+    return out;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteTestChallengeFromCloud(challengeId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const safeId = toSafeId(challengeId);
+  try {
+    const parentSnap = await getDoc(doc(db, 'testChallenges', safeId)).catch(() => null);
+    if (!parentSnap?.exists() || parentSnap.data()?.ownerId !== user.uid) return;
+    const chunkCount = Math.max(0, Number(parentSnap.data()?.chunkCount) || 0);
+    for (let i = 0; i < chunkCount; i++) {
+      await deleteDoc(doc(db, 'testChallenges', safeId, 'slideChunks', `chunk_${i}`)).catch(() => undefined);
+    }
+    await deleteDoc(doc(db, 'testChallenges', safeId));
+  } catch {
+    // ignore cleanup miss when challenge doc does not exist
+  }
+}
+

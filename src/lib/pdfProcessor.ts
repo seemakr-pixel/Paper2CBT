@@ -411,9 +411,9 @@ function parseQuestionNumberFromLine(
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  // Explicit prefix: "Q69 ...", "Q. 69", "Question 69:", "Prashn 69)"
+  // Explicit prefix: "Q69 ...", "Q. 69", "Q.No. 69", "Ques. 69", "Question 69:", "Prashn 69)"
   const explicitMatch = trimmed.match(
-    /^(?:Q\.?\s*|Question\s*|Prashn\s*)(\d{1,3})(?:\s*[\.)\]:-]|\s+|$)/i
+    /^(?:Q\.?\s*No\.?\s*|Ques\.?\s*|Q\.?\s*|Question\s*|Prashn\s*)(\d{1,3})(?:\s*[\.)\]:-]|\s+|$)/i
   );
   if (explicitMatch) {
     const n = parseInt(explicitMatch[1], 10);
@@ -431,7 +431,7 @@ function parseQuestionNumberFromLine(
   }
 
   const numberedMatch = trimmed.match(
-    /^(?:\((\d{1,3})\)|\[(\d{1,3})\]|(\d{1,3})\s*[\.)\]:])(?:\s+|$)/
+    /^(?:\((\d{1,3})\)|\[(\d{1,3})\]|(\d{1,3})\s*(?:[\.)\]:]|-\s+(?=[A-Za-z(])))(?:\s+|$)/
   );
   if (numberedMatch) {
     const isParen = Boolean(numberedMatch[1] || numberedMatch[2]);
@@ -629,7 +629,7 @@ async function analyzePageText(
       gutterX === null ? 'full' : line.xStart < gutterX ? 'left' : 'right';
     const colLeftEdge = col === 'right' && gutterX !== null ? gutterX : 0;
 
-    if (line.xStart > colLeftEdge + 260) continue;
+    if (line.xStart > colLeftEdge + 410) continue;
 
     const parsed = parseQuestionNumberFromLine(line.text);
     if (parsed) {
@@ -637,7 +637,7 @@ async function analyzePageText(
       if (!prevSameCol || Math.abs(line.y - prevSameCol.y) > 14) {
         rawMarkers.push({
           qNum: parsed.qNum,
-          y: Math.max(12, line.y - 12),
+          y: Math.max(10, line.y - 18),
           xStart: line.xStart,
           col,
           explicitQ: parsed.explicitQ,
@@ -889,6 +889,157 @@ function detectHorizontalWhitespaceSplits(
   return splitNorms;
 }
 
+/**
+ * Finds the cleanest horizontal whitespace split row between [searchMinY, searchMaxY]
+ * in 0-1000 normalized units so adjacent questions never clip or bleed into each other.
+ */
+function findBestHorizontalSplitY(
+  canvas: HTMLCanvasElement,
+  searchMinY: number,
+  searchMaxY: number,
+  xminNorm: number,
+  xmaxNorm: number,
+  preferredY: number
+): number {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || searchMaxY - searchMinY < 4) return preferredY;
+  const w = canvas.width;
+  const h = canvas.height;
+  const sy = Math.max(0, Math.floor((searchMinY / 1000) * h));
+  const ey = Math.min(h - 1, Math.ceil((searchMaxY / 1000) * h));
+  const sx = Math.max(0, Math.floor((xminNorm / 1000) * w));
+  const ex = Math.min(w - 1, Math.ceil((xmaxNorm / 1000) * w));
+  const bw = ex - sx;
+  const bh = ey - sy + 1;
+  if (bw < 24 || bh < 4) return preferredY;
+
+  const data = ctx.getImageData(sx, sy, bw, bh).data;
+  const prefPy = Math.round(((preferredY - searchMinY) / Math.max(1, searchMaxY - searchMinY)) * (bh - 1));
+
+  // Track runs of clean white rows and score by run length - distance from preferredY
+  const isCleanRow: boolean[] = [];
+  for (let py = 0; py < bh; py++) {
+    let dark = 0;
+    for (let px = 0; px < bw; px += 3) {
+      const idx = (py * bw + px) * 4;
+      if (data[idx] < 236 || data[idx + 1] < 236 || data[idx + 2] < 236) {
+        dark++;
+        if (dark >= 2) break;
+      }
+    }
+    isCleanRow.push(dark < 2);
+  }
+
+  let bestPy = -1;
+  let bestScore = -Infinity;
+  let py = 0;
+  while (py < bh) {
+    if (!isCleanRow[py]) {
+      py++;
+      continue;
+    }
+    const start = py;
+    while (py < bh && isCleanRow[py]) py++;
+    const end = py - 1;
+    const len = end - start + 1;
+    const mid = Math.round((start + end) / 2);
+    const dist = Math.abs(mid - prefPy);
+    const score = len * 2 - dist * 0.4;
+    if (score > bestScore) {
+      bestScore = score;
+      bestPy = mid;
+    }
+  }
+
+  if (bestPy < 0) return preferredY;
+  return Math.max(0, Math.min(1000, Math.round(((sy + bestPy) / h) * 1000)));
+}
+
+function resolveColumnOverlapsAndValleys(
+  regions: DetectedRegion[],
+  canvas: HTMLCanvasElement,
+  isTwoCol: boolean,
+  gutter: number
+): DetectedRegion[] {
+  const ordered = [...regions].sort((a, b) => {
+    if (a.isContinuationFromPrevious !== b.isContinuationFromPrevious) {
+      return a.isContinuationFromPrevious ? -1 : 1;
+    }
+    if (isTwoCol) {
+      const rank = (col?: string) => (col === 'left' ? 0 : col === 'right' ? 1 : 0);
+      const ra = rank(a.column);
+      const rb = rank(b.column);
+      if (ra !== rb) return ra - rb;
+    }
+    return a.box.ymin - b.box.ymin;
+  });
+
+  const out: DetectedRegion[] = [];
+  for (const curr of ordered) {
+    const prev = out[out.length - 1];
+    const sameCol =
+      prev &&
+      prev.pageNumber === curr.pageNumber &&
+      (!isTwoCol || prev.column === curr.column || prev.column === 'full' || curr.column === 'full');
+
+    if (prev && sameCol) {
+      // Deduplicate identical stacked boxes for the same question number
+      if (
+        !prev.isContinuationFromPrevious &&
+        !curr.isContinuationFromPrevious &&
+        curr.questionNumber > 0 &&
+        prev.questionNumber === curr.questionNumber &&
+        Math.abs(curr.box.ymin - prev.box.ymin) <= 28
+      ) {
+        prev.box = {
+          ymin: Math.min(prev.box.ymin, curr.box.ymin),
+          xmin: Math.min(prev.box.xmin, curr.box.xmin),
+          ymax: Math.max(prev.box.ymax, curr.box.ymax),
+          xmax: Math.max(prev.box.xmax, curr.box.xmax),
+        };
+        if (curr.continuesOnNextPage) prev.continuesOnNextPage = true;
+        continue;
+      }
+
+      if (prev.box.ymax > curr.box.ymin - 2) {
+        const limitMinX =
+          !isTwoCol || curr.column === 'full'
+            ? 8
+            : curr.column === 'right'
+              ? Math.max(460, gutter - 8)
+              : 8;
+        const limitMaxX =
+          !isTwoCol || curr.column === 'full'
+            ? 992
+            : curr.column === 'left'
+              ? Math.min(540, gutter + 8)
+              : 992;
+
+        const searchMin = Math.max(prev.box.ymin + 20, curr.box.ymin - 20);
+        const searchMax = Math.min(curr.box.ymax - 16, Math.max(searchMin + 6, curr.box.ymin + 14));
+        const splitY = findBestHorizontalSplitY(
+          canvas,
+          searchMin,
+          searchMax,
+          limitMinX,
+          limitMaxX,
+          curr.box.ymin
+        );
+        prev.box = {
+          ...prev.box,
+          ymax: Math.max(prev.box.ymin + 22, splitY - 1),
+        };
+        curr.box = {
+          ...curr.box,
+          ymin: Math.min(curr.box.ymax - 22, Math.max(prev.box.ymax + 2, splitY + 1)),
+        };
+      }
+    }
+    out.push({ ...curr, box: { ...curr.box } });
+  }
+  return out;
+}
+
 function bandHasRealQuestionContinuation(
   lines: Array<{ y: number; xStart: number; xEnd: number; text: string }>,
   ymin: number,
@@ -983,16 +1134,16 @@ function buildOfflineRegionsFromAnalysis(
 
     const results: DetectedRegion[] = [];
 
-    if (colMarkers.length > 0 && pageNumber > 1) {
-      const topGapEnd = colMarkers[0].y - 8;
+    if (colMarkers.length > 0 && (pageNumber > 1 || colType === 'right')) {
+      const topGapEnd = colMarkers[0].y - 6;
       if (
         topGapEnd > 62 &&
-        bandHasRealQuestionContinuation(colLines, 52, topGapEnd, colType, gutterX)
+        bandHasRealQuestionContinuation(colLines, 44, topGapEnd, colType, gutterX)
       ) {
-        const ink = findInkRegionInBand(canvas, 52, topGapEnd, boundMinX, boundMaxX);
+        const ink = findInkRegionInBand(canvas, 44, topGapEnd, boundMinX, boundMaxX);
         if (ink.hasInk) {
           const tight = tightenVerticalBoundsByInk(canvas, {
-            ymin: Math.max(30, ink.inkTopY - 8),
+            ymin: Math.max(26, ink.inkTopY - 8),
             xmin: boundMinX + 6,
             ymax: Math.min(topGapEnd, ink.inkBottomY + 8),
             xmax: boundMaxX - 6,
@@ -1011,12 +1162,39 @@ function buildOfflineRegionsFromAnalysis(
     }
 
     for (let i = 0; i < colMarkers.length; i++) {
-      const startY = colMarkers[i].y;
+      const prevMarkerEnd =
+        i > 0
+          ? findBestHorizontalSplitY(
+              canvas,
+              Math.max(20, colMarkers[i].y - 14),
+              Math.min(980, colMarkers[i].y + 10),
+              boundMinX + 6,
+              boundMaxX - 6,
+              colMarkers[i].y
+            )
+          : colMarkers[i].y;
+
+      const startY =
+        i === 0
+          ? Math.max(12, colMarkers[0].y - 4)
+          : Math.max(colMarkers[i - 1].y + 24, prevMarkerEnd);
+
       const isLast = i === colMarkers.length - 1;
       const lastLineY = colLines[colLines.length - 1]?.y ?? maxPageY - 25;
-      const rawEndY = !isLast
-        ? Math.max(startY + 40, colMarkers[i + 1].y - 6)
-        : Math.min(maxPageY, Math.max(startY + 80, lastLineY + 26));
+      let rawEndY: number;
+      if (!isLast) {
+        const nextSplit = findBestHorizontalSplitY(
+          canvas,
+          Math.max(startY + 24, colMarkers[i + 1].y - 16),
+          Math.min(maxPageY, colMarkers[i + 1].y + 6),
+          boundMinX + 6,
+          boundMaxX - 6,
+          colMarkers[i + 1].y - 3
+        );
+        rawEndY = Math.max(startY + 32, nextSplit - 1);
+      } else {
+        rawEndY = Math.min(maxPageY, Math.max(startY + 75, lastLineY + 28));
+      }
 
       const rawBox: NormalizedBox = {
         ymin: startY,
@@ -1027,17 +1205,22 @@ function buildOfflineRegionsFromAnalysis(
       const tight = tightenVerticalBoundsByInk(canvas, rawBox);
       const withText = clampBoxWithTextChunks(tight, chunks, boundMinX, boundMaxX);
       const fitted = fitHorizontalBoundsByInk(canvas, withText, boundMinX, boundMaxX);
+      const hasOptionsInLastBox =
+        isLast &&
+        colLines.some(
+          (l) => l.y >= startY && l.y <= fitted.ymax + 8 && lineHasMcqOptions(l.text)
+        );
       results.push({
         questionNumber: colMarkers[i].qNum,
         pageNumber,
         column: colType,
-        continuesOnNextPage: isLast && fitted.ymax > 780,
+        continuesOnNextPage: isLast && (fitted.ymax > 745 || !hasOptionsInLastBox),
         ...(colMarkers[i].sectionTitle ? { sectionTitle: colMarkers[i].sectionTitle } : {}),
         box: fitted,
       });
     }
 
-    return results;
+    return resolveColumnOverlapsAndValleys(results, canvas, gutterX !== null, gutterX ?? 500);
   };
 
   if (gutterX !== null) {
@@ -1203,13 +1386,13 @@ function refinePageBoxesWithTextAndInk(
     }
   }
 
-  // Pass 1B: Recover any verified printed question markers completely skipped by AI
+  // Pass 1B: Recover any verified printed question markers skipped by AI (require >= 42 vertical span)
   const coveredMarkerSet = new Set<number>();
   analysis.markers.forEach((m, mIdx) => {
     const isCovered = splitList.some((b) => {
       if (b.isContinuationFromPrevious) return false;
       const sameCol = !isTwoCol || b.column === 'full' || b.column === m.col;
-      return sameCol && m.y >= b.box.ymin - 24 && m.y <= b.box.ymax - 10;
+      return sameCol && m.y >= b.box.ymin - 24 && b.box.ymax - m.y >= 42;
     });
     if (isCovered) coveredMarkerSet.add(mIdx);
   });
@@ -1222,7 +1405,6 @@ function refinePageBoxesWithTextAndInk(
       const boundMinX = colVal === 'right' ? Math.max(460, gutter - 10) : 4;
       const boundMaxX = colVal === 'left' ? Math.min(540, gutter + 10) : 996;
 
-      // Bound bottom by next marker or next existing box in same column
       const nextMarkerInCol = analysis.markers
         .slice(mIdx + 1)
         .find((nm) => !isTwoCol || nm.col === colVal);
@@ -1234,8 +1416,8 @@ function refinePageBoxesWithTextAndInk(
       );
 
       let rawEndY = Math.min(maxCutY, 975);
-      if (nextMarkerInCol) rawEndY = Math.min(rawEndY, nextMarkerInCol.y - 6);
-      if (nextBoxInCol) rawEndY = Math.min(rawEndY, nextBoxInCol.box.ymin - 6);
+      if (nextMarkerInCol) rawEndY = Math.min(rawEndY, nextMarkerInCol.y - 4);
+      if (nextBoxInCol) rawEndY = Math.min(rawEndY, nextBoxInCol.box.ymin - 4);
 
       if (rawEndY - m.y >= 26) {
         splitList.push({
@@ -1244,7 +1426,7 @@ function refinePageBoxesWithTextAndInk(
           column: colVal,
           ...(m.sectionTitle ? { sectionTitle: m.sectionTitle } : {}),
           box: {
-            ymin: Math.max(14, m.y),
+            ymin: Math.max(12, m.y),
             xmin: boundMinX + 6,
             ymax: rawEndY,
             xmax: boundMaxX - 6,
@@ -1267,7 +1449,7 @@ function refinePageBoxesWithTextAndInk(
     });
   }
 
-  // Merge accidental unnumbered partial fragments on the SAME page right after a question
+  // Merge accidental unnumbered partial fragments on the SAME column/page right after a question
   const coalesced: DetectedRegion[] = [];
   for (const reg of splitList) {
     const prev = coalesced[coalesced.length - 1];
@@ -1292,57 +1474,64 @@ function refinePageBoxesWithTextAndInk(
     }
   }
 
-  working = coalesced;
+  // Resolve any adjacent overlaps or merged boundaries using pixel whitespace valleys
+  working = resolveColumnOverlapsAndValleys(coalesced, canvas, isTwoCol, gutter);
 
-  // Pass 2: Catch ONLY genuine uncaptured top-of-page continuation fragments
-  // (Column-aware, skips running page headers & NEVER chops top diagrams/section headers out of Q1!)
-  if (pageNumber > 1 && working.length > 0) {
-    const alreadyHasCont = working.some((w) => w.isContinuationFromPrevious);
-    if (!alreadyHasCont) {
-      const nonCont = working.filter((w) => !w.isContinuationFromPrevious);
-      const firstBox = nonCont[0];
-      if (firstBox && firstBox.box.ymin > 88) {
-        const limitMinX = isTwoCol && firstBox.column === 'right' ? Math.max(460, gutter - 10) : 4;
-        const limitMaxX = isTwoCol && firstBox.column === 'left' ? Math.min(540, gutter + 10) : 996;
-        const firstCol = firstBox.column || 'full';
+  // Pass 2: Catch ONLY genuine uncaptured top-of-page OR top-of-right-column continuation fragments
+  if (working.length > 0) {
+    const colCandidates: Array<'full' | 'left' | 'right'> = isTwoCol ? ['left', 'right'] : ['full'];
+    for (const targetCol of colCandidates) {
+      if (pageNumber === 1 && targetCol !== 'right') continue;
+      const alreadyHasCont = working.some(
+        (w) => w.isContinuationFromPrevious && (!isTwoCol || w.column === targetCol || w.column === 'full')
+      );
+      if (alreadyHasCont) continue;
 
-        if (
-          bandHasRealQuestionContinuation(
-            analysis.lines,
-            52,
-            firstBox.box.ymin - 10,
-            firstCol,
-            analysis.gutterX
-          )
-        ) {
-          const topInk = findInkRegionInBand(
-            canvas,
-            52,
-            firstBox.box.ymin - 10,
-            limitMinX,
-            limitMaxX
-          );
-          if (topInk.hasInk) {
-            working.unshift({
-              questionNumber: 0,
-              pageNumber,
-              column: firstCol,
-              isContinuationFromPrevious: true,
-              box: {
-                ymin: Math.max(24, topInk.inkTopY - 8),
-                xmin: limitMinX + 6,
-                ymax: Math.min(firstBox.box.ymin - 6, topInk.inkBottomY + 8),
-                xmax: limitMaxX - 6,
-              },
-            });
-          }
+      const firstInCol = working.find(
+        (w) => !w.isContinuationFromPrevious && (!isTwoCol || w.column === targetCol || w.column === 'full')
+      );
+      if (!firstInCol || firstInCol.box.ymin <= 68) continue;
+
+      const limitMinX = isTwoCol && targetCol === 'right' ? Math.max(460, gutter - 10) : 4;
+      const limitMaxX = isTwoCol && targetCol === 'left' ? Math.min(540, gutter + 10) : 996;
+
+      if (
+        bandHasRealQuestionContinuation(
+          analysis.lines,
+          44,
+          firstInCol.box.ymin - 8,
+          targetCol,
+          analysis.gutterX
+        )
+      ) {
+        const topInk = findInkRegionInBand(
+          canvas,
+          44,
+          firstInCol.box.ymin - 8,
+          limitMinX,
+          limitMaxX
+        );
+        if (topInk.hasInk) {
+          working.push({
+            questionNumber: 0,
+            pageNumber,
+            column: targetCol,
+            isContinuationFromPrevious: true,
+            box: {
+              ymin: Math.max(24, topInk.inkTopY - 8),
+              xmin: limitMinX + 6,
+              ymax: Math.min(firstInCol.box.ymin - 4, topInk.inkBottomY + 8),
+              xmax: limitMaxX - 6,
+            },
+          });
         }
       }
     }
   }
 
-  // Final pass: tighten vertical & horizontal ink AND ensure text-chunk safe margins so nothing clips
-  return working.map((reg) => {
+  // Re-sort after Pass 2 continuations & tighten vertical/horizontal ink with safe text-chunk margins
+  const finalSorted = resolveColumnOverlapsAndValleys(working, canvas, isTwoCol, gutter);
+  return finalSorted.map((reg) => {
     const limitMinX =
       !isTwoCol || reg.column === 'full'
         ? 4
@@ -1407,7 +1596,7 @@ function groupAndStitchRegions(regions: DetectedRegion[]): {
   const grouped: Array<{
     questionNumber: number;
     sectionTitle?: string;
-    parts: Array<{ pageNumber: number; box: NormalizedBox }>;
+    parts: Array<{ pageNumber: number; box: NormalizedBox; column?: 'full' | 'left' | 'right' }>;
   }> = [];
   let lastContinues = false;
   let stitchedCount = 0;
@@ -1416,35 +1605,49 @@ function groupAndStitchRegions(regions: DetectedRegion[]): {
     const prev = grouped[grouped.length - 1];
     const prevLastPart = prev?.parts[prev.parts.length - 1];
     const isNextPage = Boolean(prevLastPart && reg.pageNumber === prevLastPart.pageNumber + 1);
+    const isSamePageRightColTop = Boolean(
+      prevLastPart &&
+        reg.pageNumber === prevLastPart.pageNumber &&
+        prevLastPart.column === 'left' &&
+        reg.column === 'right' &&
+        reg.box.ymin < 320
+    );
 
-    const isSameNumberTopContinuation =
-      Boolean(prev && prevLastPart && isNextPage && !reg.sectionTitle) &&
+    const isSameNumberContinuation =
+      Boolean(prev && prevLastPart && (isNextPage || isSamePageRightColTop) && !reg.sectionTitle) &&
       reg.questionNumber > 0 &&
       reg.questionNumber === prev.questionNumber &&
-      (lastContinues || prevLastPart.box.ymax >= 760) &&
+      (lastContinues || prevLastPart.box.ymax >= 740) &&
       reg.box.ymin < 360;
 
     const isContinuation =
       Boolean(prev) &&
       (reg.isContinuationFromPrevious ||
-        (reg.questionNumber === 0 && reg.box.ymin < 450 && isNextPage) ||
-        isSameNumberTopContinuation);
+        (reg.questionNumber === 0 && reg.box.ymin < 450 && (isNextPage || isSamePageRightColTop)) ||
+        isSameNumberContinuation);
 
     if (isContinuation && prev) {
-      prev.parts.push({ pageNumber: reg.pageNumber, box: reg.box });
+      prev.parts.push({ pageNumber: reg.pageNumber, box: reg.box, column: reg.column });
       stitchedCount++;
       lastContinues = Boolean(reg.continuesOnNextPage);
     } else {
       grouped.push({
         questionNumber: reg.questionNumber > 0 ? reg.questionNumber : grouped.length + 1,
         ...(reg.sectionTitle ? { sectionTitle: reg.sectionTitle } : {}),
-        parts: [{ pageNumber: reg.pageNumber, box: reg.box }],
+        parts: [{ pageNumber: reg.pageNumber, box: reg.box, column: reg.column }],
       });
       lastContinues = Boolean(reg.continuesOnNextPage);
     }
   }
 
-  return { grouped, stitchedCount };
+  return {
+    grouped: grouped.map((g) => ({
+      questionNumber: g.questionNumber,
+      ...(g.sectionTitle ? { sectionTitle: g.sectionTitle } : {}),
+      parts: g.parts.map(({ pageNumber, box }) => ({ pageNumber, box })),
+    })),
+    stitchedCount,
+  };
 }
 
 function deriveDetectedSections(
@@ -1670,7 +1873,8 @@ export async function processPdfToQuestionSlides(
           aiSuccessCount++;
 
           const aiPageType = (data.pageType || 'questions').toLowerCase().trim();
-          if (aiPageType !== 'questions') {
+          const localFallback = offlineBoxesByPage.get(p.pageNumber) || [];
+          if (aiPageType !== 'questions' && !(analysis.pageKind === 'questions' && analysis.markers.length >= 2)) {
             skippedPageSet.add(p.pageNumber);
             detectedByPage.set(p.pageNumber, []);
           } else {
@@ -1692,10 +1896,11 @@ export async function processPdfToQuestionSlides(
             const refined =
               rawAiBoxes.length > 0
                 ? refinePageBoxesWithTextAndInk(rawAiBoxes, analysis, canvas, p.pageNumber)
-                : [];
+                : localFallback;
+            const finalBoxes = refined.length > 0 ? refined : localFallback;
 
-            detectedByPage.set(p.pageNumber, refined);
-            runningCount += refined.filter((b) => !b.isContinuationFromPrevious).length;
+            detectedByPage.set(p.pageNumber, finalBoxes);
+            runningCount += finalBoxes.filter((b) => !b.isContinuationFromPrevious).length;
           }
         } catch {
           consecutiveFailures++;

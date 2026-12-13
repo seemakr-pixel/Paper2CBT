@@ -38,6 +38,7 @@ import {
   formatLocalDateKey,
   isStreakAtRisk,
   MAX_STREAK_FREEZES,
+  revokePlannerTaskXP,
   STREAK_FREEZE_COST_XP,
   todayDateKey,
   type XPStats,
@@ -233,11 +234,21 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
           ? `Task ticked! +${earnedXp} XP boost unlocked!`
           : 'Task ticked off!'
       );
+    } else {
+      const { removedXp, stats } = revokePlannerTaskXP(taskId);
+      onXPChanged(
+        stats,
+        removedXp > 0 ? `Task unchecked · -${removedXp} XP adjusted` : undefined
+      );
     }
   };
 
   const handleDeleteTask = (taskId: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
+    const { removedXp, stats } = revokePlannerTaskXP(taskId);
+    if (removedXp > 0) {
+      onXPChanged(stats, `Task deleted · -${removedXp} XP removed from balance`);
+    }
   };
 
   const handleDailyCheckIn = (moodId: string) => {

@@ -3,10 +3,12 @@ import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
   Award,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -16,6 +18,7 @@ import {
   RotateCcw,
   Share2,
   Sparkles,
+  Swords,
   Trophy,
   XCircle,
 } from 'lucide-react';
@@ -38,6 +41,7 @@ interface AnalyticsReportViewProps {
   onEnterAnswerKey: () => void;
   onRetake?: () => void;
   onPublishLeaderboard: (attempt: TestAttemptRecord) => Promise<void>;
+  onCreateChallengeLink?: (attempt: TestAttemptRecord) => Promise<string>;
   onSignIn: () => void;
 }
 
@@ -57,6 +61,7 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   onEnterAnswerKey,
   onRetake,
   onPublishLeaderboard,
+  onCreateChallengeLink,
   onSignIn,
 }) => {
   const prefersReducedMotion = useReducedMotion();
@@ -66,6 +71,11 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   const [hoveredQ, setHoveredQ] = useState<number | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [publishMessage, setPublishMessage] = useState('');
+  const [challengeBusy, setChallengeBusy] = useState(false);
+  const [challengeLink, setChallengeLink] = useState('');
+  const [challengeCopied, setChallengeCopied] = useState(false);
+  const [challengeErr, setChallengeErr] = useState('');
+  const [revengeSectionFilter, setRevengeSectionFilter] = useState<string>('all');
   const [deckMode, setDeckMode] = useState<'wrong' | 'unattempted' | 'both'>('wrong');
   const [deckPos, setDeckPos] = useState(0);
   const [revengeHideKey, setRevengeHideKey] = useState(true);
@@ -73,6 +83,7 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
   const [redeemedLocalQs, setRedeemedLocalQs] = useState<Record<number, boolean>>({});
   const [lastAuraBanner, setLastAuraBanner] = useState<string | null>(null);
   const [sharingWrapped, setSharingWrapped] = useState(false);
+  const reviewTableRef = React.useRef<HTMLDivElement>(null);
 
   const sections = attempt.sections && attempt.sections.length > 0 ? attempt.sections : [];
 
@@ -100,11 +111,14 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
       const attempted = secRows.filter((r) => Boolean(r.selected)).length;
       const correct = secRows.filter((r) => r.outcome === 'correct').length;
       const wrong = secRows.filter((r) => r.outcome === 'wrong').length;
+      const reviewed = secRows.filter((r) => r.markedForReview).length;
       const unattempted = qCount - attempted;
-      const score = Number(
-        (correct * attempt.marksCorrect - wrong * attempt.marksNegative).toFixed(2)
-      );
+      const positiveMarks = Number((correct * attempt.marksCorrect).toFixed(2));
+      const negativeLost = Number((wrong * attempt.marksNegative).toFixed(2));
+      const score = Number((positiveMarks - negativeLost).toFixed(2));
       const maxScore = Number((qCount * attempt.marksCorrect).toFixed(2));
+      const scorePct =
+        maxScore > 0 ? Math.max(0, Math.min(100, Math.round((score / maxScore) * 100))) : 0;
       const accuracy = attempted > 0 ? Number(((correct / attempted) * 100).toFixed(1)) : 0;
       const timeSec = secRows.reduce((acc, r) => acc + r.timeSec, 0);
       const avgSec = qCount > 0 ? Math.round(timeSec / qCount) : 0;
@@ -115,9 +129,13 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
         attempted,
         correct,
         wrong,
+        reviewed,
         unattempted,
+        positiveMarks,
+        negativeLost,
         score,
         maxScore,
+        scorePct,
         accuracy,
         timeSec,
         avgSec,
@@ -131,6 +149,14 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
     if (withAttempts.length === 0) return null;
     return [...withAttempts].sort((a, b) => b.accuracy - a.accuracy || b.score - a.score)[0];
   }, [sectionStats]);
+
+  const weakestSection = useMemo(() => {
+    if (sectionStats.length < 2) return null;
+    const withAttempts = sectionStats.filter((s) => s.attempted > 0);
+    if (withAttempts.length < 2) return null;
+    const sorted = [...withAttempts].sort((a, b) => a.accuracy - b.accuracy || a.score - b.score);
+    return sorted[0].id === bestSection?.id ? null : sorted[0];
+  }, [sectionStats, bestSection]);
 
   const filteredRows = useMemo(() => {
     return analytics.rows.filter((r) => {
@@ -163,12 +189,19 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
       deckMode === 'wrong' && analytics.wrongCount === 0 && analytics.unattemptedCount > 0
         ? 'unattempted'
         : deckMode;
+    const activeSec =
+      revengeSectionFilter !== 'all'
+        ? sections.find((s) => s.id === revengeSectionFilter)
+        : undefined;
     return analytics.rows.filter((r) => {
+      if (activeSec && (r.questionNumber < activeSec.startQuestion || r.questionNumber > activeSec.endQuestion)) {
+        return false;
+      }
       if (targetMode === 'wrong') return r.outcome === 'wrong';
       if (targetMode === 'unattempted') return r.outcome === 'unattempted';
       return r.outcome === 'wrong' || r.outcome === 'unattempted';
     });
-  }, [analytics.rows, analytics.wrongCount, analytics.unattemptedCount, deckMode]);
+  }, [analytics.rows, analytics.wrongCount, analytics.unattemptedCount, deckMode, revengeSectionFilter, sections]);
 
   const safeDeckPos = reviewDeckRows.length > 0 ? Math.min(deckPos, reviewDeckRows.length - 1) : 0;
   const activeDeckRow = reviewDeckRows[safeDeckPos] || null;
@@ -416,6 +449,42 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
     }
   };
 
+  const handleCreateChallenge = async () => {
+    if (!onCreateChallengeLink) return;
+    setChallengeBusy(true);
+    setChallengeErr('');
+    try {
+      const link = await onCreateChallengeLink(attempt);
+      setChallengeLink(link);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link).catch(() => undefined);
+        setChallengeCopied(true);
+        window.setTimeout(() => setChallengeCopied(false), 2500);
+      }
+    } catch (err) {
+      setChallengeErr(
+        err instanceof Error ? err.message : 'Unable to create 1v1 challenge link.'
+      );
+    } finally {
+      setChallengeBusy(false);
+    }
+  };
+
+  const duelSummary = useMemo(() => {
+    const meta = attempt.challengeMeta;
+    if (!meta || attempt.status !== 'completed') return null;
+    const myPct =
+      analytics.maxScore > 0 ? (analytics.score / analytics.maxScore) * 100 : analytics.accuracyPercent;
+    const theirPct =
+      meta.challengerMaxScore > 0
+        ? (meta.challengerScore / meta.challengerMaxScore) * 100
+        : meta.challengerAccuracyPercent;
+    const won =
+      myPct > theirPct || (myPct === theirPct && attempt.totalTimeSec < meta.challengerTimeSec);
+    const tied = myPct === theirPct && attempt.totalTimeSec === meta.challengerTimeSec;
+    return { meta, won, tied };
+  }, [attempt.challengeMeta, attempt.status, attempt.totalTimeSec, analytics]);
+
   const inspectedRow =
     hoveredQ !== null ? analytics.rows.find((r) => r.questionNumber === hoveredQ) : null;
 
@@ -430,7 +499,7 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to Saved Reports
+            Back to Tests
           </button>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
             {attempt.testTitle}
@@ -537,6 +606,21 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
             </button>
           )}
 
+          {attempt.status === 'completed' &&
+            isSignedIn &&
+            onCreateChallengeLink &&
+            (slides.length > 0 || attempt.publicTestId) && (
+              <button
+                type="button"
+                disabled={challengeBusy}
+                onClick={handleCreateChallenge}
+                className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 text-white text-xs sm:text-sm font-bold hover:bg-orange-700 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <Swords className="w-4 h-4" />
+                {challengeBusy ? 'Creating Link...' : '1v1 Challenge'}
+              </button>
+            )}
+
           {attempt.status === 'awaiting_key' ? (
             <button
               type="button"
@@ -575,6 +659,108 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
       {publishMessage && (
         <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200">
           {publishMessage}
+        </div>
+      )}
+
+      {challengeErr && (
+        <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-700 dark:text-rose-200">
+          {challengeErr}
+        </div>
+      )}
+
+      {challengeLink && (
+        <div className="rounded-2xl border border-orange-200 dark:border-orange-900/60 bg-orange-50/70 dark:bg-orange-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-xs font-extrabold text-orange-800 dark:text-orange-300 flex items-center gap-1.5">
+              <Swords className="w-3.5 h-3.5" />
+              1v1 Challenge Link Ready — Send to a Friend!
+            </p>
+            <p className="text-xs font-mono text-slate-700 dark:text-slate-300 truncate">
+              {challengeLink}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await navigator.clipboard?.writeText(challengeLink).catch(() => undefined);
+              setChallengeCopied(true);
+              window.setTimeout(() => setChallengeCopied(false), 2000);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold hover:bg-orange-700 cursor-pointer shrink-0"
+          >
+            {challengeCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            {challengeCopied ? 'Copied Link!' : 'Copy Link'}
+          </button>
+        </div>
+      )}
+
+      {/* 1v1 Duel Result Card */}
+      {duelSummary && (
+        <div
+          className={`rounded-2xl border p-4 sm:p-5 space-y-3 ${
+            duelSummary.won
+              ? 'border-emerald-300 dark:border-emerald-800 bg-gradient-to-br from-emerald-50 via-white to-teal-50/60 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900'
+              : duelSummary.tied
+                ? 'border-blue-300 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/25'
+                : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Swords
+                className={`w-5 h-5 ${
+                  duelSummary.won
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : duelSummary.tied
+                      ? 'text-blue-600 dark:text-blue-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                }`}
+              />
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                {duelSummary.won
+                  ? `1v1 Victory vs ${duelSummary.meta.challengerName}! (+10 Bonus XP)`
+                  : duelSummary.tied
+                    ? `1v1 Duel Tied with ${duelSummary.meta.challengerName}!`
+                    : `${duelSummary.meta.challengerName} won this 1v1 Duel — Retake to beat them!`}
+              </h2>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                  You
+                </p>
+                <p className="font-mono text-sm font-extrabold text-slate-900 dark:text-white">
+                  {analytics.score}/{analytics.maxScore}
+                </p>
+              </div>
+              <div className="text-right font-mono text-xs text-slate-600 dark:text-slate-300">
+                <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                  {analytics.accuracyPercent}% Acc
+                </p>
+                <p>{formatDuration(attempt.totalTimeSec)}</p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-orange-600 dark:text-orange-400">
+                  {duelSummary.meta.challengerName}
+                </p>
+                <p className="font-mono text-sm font-extrabold text-slate-900 dark:text-white">
+                  {duelSummary.meta.challengerScore}/{duelSummary.meta.challengerMaxScore}
+                </p>
+              </div>
+              <div className="text-right font-mono text-xs text-slate-600 dark:text-slate-300">
+                <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                  {duelSummary.meta.challengerAccuracyPercent}% Acc
+                </p>
+                <p>{formatDuration(duelSummary.meta.challengerTimeSec)}</p>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -676,65 +862,120 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
       {/* Section-Wise Detailed Breakdown (Shown whenever test has sections) */}
       {sectionStats.length > 0 && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 Section-Wise Performance
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {bestSection
-                  ? `Strongest Section: ${bestSection.name} (${bestSection.accuracy}% accuracy)`
-                  : 'Breakdown across each subject section in your paper.'}
-              </p>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
+                {bestSection && (
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    Strongest: {bestSection.name} ({bestSection.accuracy}% acc)
+                  </span>
+                )}
+                {weakestSection && (
+                  <span className="font-semibold text-amber-700 dark:text-amber-400">
+                    Needs Focus: {weakestSection.name} ({weakestSection.accuracy}% acc)
+                  </span>
+                )}
+                {!bestSection && !weakestSection && (
+                  <span>Breakdown across each subject section in your paper.</span>
+                )}
+              </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {sectionStats.map((sec) => (
-              <div
-                key={sec.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                      {sec.name}
-                    </h3>
-                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                      Q.{sec.startQuestion} – Q.{sec.endQuestion} ({sec.qCount} Qs)
-                    </p>
+            {sectionStats.map((sec) => {
+              const isBest = bestSection?.id === sec.id;
+              const isWeakest = weakestSection?.id === sec.id;
+              const isFiltered = sectionFilter === sec.id;
+              return (
+                <div
+                  key={sec.id}
+                  className={`rounded-xl border p-4 space-y-3 transition-colors ${
+                    isFiltered
+                      ? 'border-blue-500 bg-blue-50/40 dark:bg-blue-950/25'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                          {sec.name}
+                        </h3>
+                        {isBest && (
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400 shrink-0">
+                            MVP
+                          </span>
+                        )}
+                        {isWeakest && (
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400 shrink-0">
+                            Focus
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        Q.{sec.startQuestion} – Q.{sec.endQuestion} ({sec.qCount} Qs)
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-base font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
+                        {sec.score}
+                        <span className="text-xs font-normal text-slate-400">/{sec.maxScore}</span>
+                      </p>
+                      <p className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {sec.accuracy}% acc
+                      </p>
+                    </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-base font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
-                      {sec.score}
-                      <span className="text-xs font-normal text-slate-400">/{sec.maxScore}</span>
-                    </p>
-                    <p className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                      {sec.accuracy}% acc
-                    </p>
+
+                  {/* Accuracy & Score Progress Bars */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>Accuracy ({sec.accuracy}%)</span>
+                      <span>Score ({sec.scorePct}%)</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-500 transition-all duration-300"
+                        style={{ width: `${sec.accuracy}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs font-mono text-slate-600 dark:text-slate-300 pt-0.5 tabular-nums">
+                    <span>
+                      <strong className="text-emerald-600 dark:text-emerald-400">{sec.correct}</strong> R ·{' '}
+                      <strong className="text-rose-600 dark:text-rose-400">{sec.wrong}</strong> W ·{' '}
+                      <span>{sec.unattempted}</span> L
+                    </span>
+                    <span>
+                      {formatDuration(sec.timeSec)} ({sec.avgSec}s/Q)
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px]">
+                    <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {sec.negativeLost > 0 ? `-${sec.negativeLost} neg tax` : 'Zero neg tax'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSectionFilter(sec.id);
+                        setFilter('all');
+                        reviewTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Inspect Questions →
+                    </button>
                   </div>
                 </div>
-
-                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-500 transition-all duration-300"
-                    style={{ width: `${sec.accuracy}%` }}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between text-xs font-mono text-slate-600 dark:text-slate-300 pt-0.5 tabular-nums">
-                  <span>
-                    <strong className="text-emerald-600 dark:text-emerald-400">{sec.correct}</strong> R ·{' '}
-                    <strong className="text-rose-600 dark:text-rose-400">{sec.wrong}</strong> W ·{' '}
-                    <span>{sec.unattempted}</span> L
-                  </span>
-                  <span>
-                    {formatDuration(sec.timeSec)} ({sec.avgSec}s/Q)
-                  </span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -856,6 +1097,26 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {sections.length > 0 && (
+                  <select
+                    aria-label="Filter mistakes by section"
+                    value={revengeSectionFilter}
+                    onChange={(e) => {
+                      setRevengeSectionFilter(e.target.value);
+                      setDeckPos(0);
+                      setLastAuraBanner(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <option value="all">All Sections</option>
+                    {sections.map((sec) => (
+                      <option key={sec.id} value={sec.id}>
+                        {sec.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setRevengeHideKey((h) => !h)}
@@ -1048,7 +1309,10 @@ export const AnalyticsReportView: React.FC<AnalyticsReportViewProps> = ({
         )}
 
       {/* Question-by-Question Review Table */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+      <div
+        ref={reviewTableRef}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
             Question-by-Question Review

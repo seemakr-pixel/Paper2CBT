@@ -417,7 +417,7 @@ Return normalized integer coordinates in [0, 1000] (ymin, xmin, ymax, xmax).`;
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : true,
         ws: { server: httpServer },
       },
       appType: 'spa',

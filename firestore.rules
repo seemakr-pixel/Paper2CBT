@@ -12,6 +12,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in ['shivangswaraj@gmail.com', 'seemaseemakr.1989@gmail.com'];
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -44,8 +50,8 @@ service cloud.firestore {
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'username', 'displayName', 'email', 'photoURL',
-          'avatarId', 'phone', 'address', 'targetExam',
+          'uid', 'username', 'displayName', 'email', 'emailVerified', 'photoURL',
+          'avatarId', 'phone', 'phoneVerified', 'address', 'targetExam',
           'twoFactorEnabled', 'twoFactorSecret', 'twoFactorBackupHashes', 'trustedDeviceIds',
           'createdAt', 'updatedAt'
         ])
@@ -53,9 +59,11 @@ service cloud.firestore {
         && (!('username' in data) || isValidUsername(data.username))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('emailVerified' in data) || data.emailVerified is bool)
         && (!('photoURL' in data) || isValidPhotoUrl(data.photoURL))
         && (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 30))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('phoneVerified' in data) || data.phoneVerified is bool)
         && (!('address' in data) || (data.address is string && data.address.size() <= 200))
         && (!('targetExam' in data) || (data.targetExam is string && data.targetExam.size() <= 60))
         && (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool)
@@ -92,12 +100,31 @@ service cloud.firestore {
 
     function isValidPublicProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'displayName', 'photoURL', 'avatarId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'photoURL', 'avatarId',
+          'targetExam', 'seasonId', 'seasonXp', 'prevSeasonId', 'prevSeasonXp',
+          'totalXp', 'streakDays', 'unlockedBadgeIds', 'testsCompletedTotal',
+          'recentTestsJson', 'updatedAt'
+        ])
         && data.uid is string && data.uid == userId && data.uid == request.auth.uid
         && (!('username' in data) || isValidUsername(data.username))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && (!('photoURL' in data) || isValidPhotoUrl(data.photoURL))
         && (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 30))
+        && (!('targetExam' in data) || (data.targetExam is string && data.targetExam.size() <= 60))
+        && (!('seasonId' in data) || (data.seasonId is string && data.seasonId.size() <= 24))
+        && (!('seasonXp' in data) || (data.seasonXp is int && data.seasonXp >= 0 && data.seasonXp <= 1000000))
+        && (!('prevSeasonId' in data) || (data.prevSeasonId is string && data.prevSeasonId.size() <= 24))
+        && (!('prevSeasonXp' in data) || (data.prevSeasonXp is int && data.prevSeasonXp >= 0 && data.prevSeasonXp <= 1000000))
+        && (!('totalXp' in data) || (data.totalXp is int && data.totalXp >= 0 && data.totalXp <= 1000000))
+        && (!('streakDays' in data) || (data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650))
+        && (!('unlockedBadgeIds' in data) || (
+          data.unlockedBadgeIds is list
+          && data.unlockedBadgeIds.size() <= 30
+          && (data.unlockedBadgeIds.size() == 0 || data.unlockedBadgeIds[0] is string)
+        ))
+        && (!('testsCompletedTotal' in data) || (data.testsCompletedTotal is int && data.testsCompletedTotal >= 0 && data.testsCompletedTotal <= 5000))
+        && (!('recentTestsJson' in data) || (data.recentTestsJson is string && data.recentTestsJson.size() <= 12000))
         && data.updatedAt is timestamp;
     }
 
@@ -119,7 +146,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'testTitle', 'pdfFileName', 'totalQuestions', 'durationMinutes',
-          'marksCorrect', 'marksNegative', 'status', 'answers', 'markedForReview',
+          'marksCorrect', 'marksNegative', 'sectionsJson', 'publicTestId', 'stream',
+          'challengeId', 'challengeMetaJson',
+          'status', 'answers', 'markedForReview',
           'timePerQuestionSec', 'answerKey', 'attemptedCount', 'correctCount', 'wrongCount',
           'unattemptedCount', 'score', 'maxScore', 'accuracyPercent', 'totalTimeSec',
           'createdAt', 'updatedAt'
@@ -132,6 +161,11 @@ service cloud.firestore {
         && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
         && data.marksCorrect is number && data.marksCorrect >= 0 && data.marksCorrect <= 100
         && data.marksNegative is number && data.marksNegative >= 0 && data.marksNegative <= 100
+        && (!('sectionsJson' in data) || (data.sectionsJson is string && data.sectionsJson.size() <= 8000))
+        && (!('publicTestId' in data) || (data.publicTestId is string && data.publicTestId.size() <= 128))
+        && (!('stream' in data) || (data.stream is string && data.stream.size() <= 30))
+        && (!('challengeId' in data) || (data.challengeId is string && data.challengeId.size() <= 128))
+        && (!('challengeMetaJson' in data) || (data.challengeMetaJson is string && data.challengeMetaJson.size() <= 1500))
         && data.status is string && data.status in ['awaiting_key', 'completed']
         && data.answers is list && data.answers.size() <= 300
         && (data.answers.size() == 0 || data.answers[0] is string)
@@ -160,15 +194,17 @@ service cloud.firestore {
           'totalTimeSec', 'isPublic', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'attemptId', 'displayName', 'testTitle', 'totalQuestions',
-          'correctCount', 'wrongCount', 'score', 'maxScore', 'accuracyPercent',
-          'totalTimeSec', 'isPublic', 'createdAt'
+          'id', 'ownerId', 'attemptId', 'displayName', 'testTitle', 'publicTestId', 'stream',
+          'totalQuestions', 'correctCount', 'wrongCount', 'score', 'maxScore',
+          'accuracyPercent', 'totalTimeSec', 'isPublic', 'createdAt'
         ])
         && isValidId(data.id) && data.id == entryId
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid
         && isValidId(data.attemptId)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 120
+        && (!('publicTestId' in data) || (data.publicTestId is string && data.publicTestId.size() <= 128))
+        && (!('stream' in data) || (data.stream is string && data.stream.size() <= 30))
         && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 300
         && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 300
         && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 300
@@ -178,6 +214,102 @@ service cloud.firestore {
         && data.totalTimeSec is int && data.totalTimeSec >= 0 && data.totalTimeSec <= 36000
         && data.isPublic is bool && data.isPublic == true
         && data.createdAt is timestamp;
+    }
+
+    function isValidPublicTest(data, testId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'testTitle', 'stream', 'institution', 'publishedBy', 'bestFor',
+          'totalQuestions', 'durationMinutes', 'marksCorrect', 'marksNegative',
+          'chunkCount', 'hasAnswerKey', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'testTitle', 'stream', 'institution', 'publishedBy', 'bestFor',
+          'totalQuestions', 'durationMinutes', 'marksCorrect', 'marksNegative',
+          'sectionsJson', 'chunkCount', 'hasAnswerKey', 'isPublished', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == testId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 120
+        && data.stream is string && data.stream in ['JEE', 'NEET', '10th', '12th', 'SSC', 'UPSC', 'Other']
+        && data.institution is string && data.institution.size() <= 100
+        && data.publishedBy is string && data.publishedBy.size() >= 1 && data.publishedBy.size() <= 60
+        && data.bestFor is string && data.bestFor.size() <= 140
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 300
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.marksCorrect is number && data.marksCorrect >= 0 && data.marksCorrect <= 100
+        && data.marksNegative is number && data.marksNegative >= 0 && data.marksNegative <= 100
+        && (!('sectionsJson' in data) || (data.sectionsJson is string && data.sectionsJson.size() <= 8000))
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 100
+        && data.hasAnswerKey is bool
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicTestSlideChunk(data, testId, chunkId) {
+      return data.keys().hasAll(['testId', 'chunkIndex', 'slidesJson'])
+        && data.keys().hasOnly(['testId', 'chunkIndex', 'slidesJson'])
+        && isValidId(chunkId)
+        && isValidId(data.testId) && data.testId == testId
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 100
+        && data.slidesJson is string && data.slidesJson.size() >= 2 && data.slidesJson.size() <= 920000;
+    }
+
+    function isValidPublicTestAnswerKey(data, testId) {
+      return data.keys().hasAll(['testId', 'answerKey', 'updatedAt'])
+        && data.keys().hasOnly(['testId', 'answerKey', 'updatedAt'])
+        && isValidId(data.testId) && data.testId == testId
+        && data.answerKey is list && data.answerKey.size() <= 300
+        && (data.answerKey.size() == 0 || data.answerKey[0] is string)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestChallenge(data, challengeId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'attemptId', 'creatorDisplayName', 'testTitle',
+          'totalQuestions', 'durationMinutes', 'marksCorrect', 'marksNegative',
+          'creatorScore', 'creatorMaxScore', 'creatorAccuracyPercent', 'creatorTimeSec',
+          'answerKey', 'chunkCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'attemptId', 'creatorDisplayName', 'creatorUsername',
+          'testTitle', 'stream', 'publicTestId', 'totalQuestions', 'durationMinutes',
+          'marksCorrect', 'marksNegative', 'sectionsJson', 'creatorScore',
+          'creatorMaxScore', 'creatorAccuracyPercent', 'creatorTimeSec',
+          'answerKey', 'chunkCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == challengeId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.attemptId)
+        && data.creatorDisplayName is string && data.creatorDisplayName.size() >= 1 && data.creatorDisplayName.size() <= 80
+        && (!('creatorUsername' in data) || (data.creatorUsername is string && data.creatorUsername.size() <= 30))
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 120
+        && (!('stream' in data) || (data.stream is string && data.stream.size() <= 30))
+        && (!('publicTestId' in data) || (data.publicTestId is string && data.publicTestId.size() <= 128))
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 300
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.marksCorrect is number && data.marksCorrect >= 0 && data.marksCorrect <= 100
+        && data.marksNegative is number && data.marksNegative >= 0 && data.marksNegative <= 100
+        && (!('sectionsJson' in data) || (data.sectionsJson is string && data.sectionsJson.size() <= 8000))
+        && data.creatorScore is number && data.creatorScore >= -30000 && data.creatorScore <= 30000
+        && data.creatorMaxScore is number && data.creatorMaxScore >= 0 && data.creatorMaxScore <= 30000
+        && data.creatorAccuracyPercent is number && data.creatorAccuracyPercent >= 0 && data.creatorAccuracyPercent <= 100
+        && data.creatorTimeSec is int && data.creatorTimeSec >= 0 && data.creatorTimeSec <= 36000
+        && data.answerKey is list && data.answerKey.size() <= 300
+        && (data.answerKey.size() == 0 || data.answerKey[0] is string)
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChallengeSlideChunk(data, challengeId, chunkId) {
+      return data.keys().hasAll(['challengeId', 'chunkIndex', 'slidesJson'])
+        && data.keys().hasOnly(['challengeId', 'chunkIndex', 'slidesJson'])
+        && isValidId(chunkId)
+        && isValidId(data.challengeId) && data.challengeId == challengeId
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 100
+        && data.slidesJson is string && data.slidesJson.size() >= 2 && data.slidesJson.size() <= 920000;
     }
 
     // --- Collection Rules ---
@@ -200,8 +332,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'displayName', 'email', 'photoURL',
-          'avatarId', 'phone', 'address', 'targetExam',
+          'username', 'displayName', 'email', 'emailVerified', 'photoURL',
+          'avatarId', 'phone', 'phoneVerified', 'address', 'targetExam',
           'twoFactorEnabled', 'twoFactorSecret', 'twoFactorBackupHashes', 'trustedDeviceIds',
           'updatedAt'
         ]);
@@ -229,12 +361,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2. Public Student Profiles (Name, Username, Photo/Avatar Only - Zero PII)
+    // 2. Public Student Profiles (Zero PII - Target Exam, Seasonal XP, Badges & Non-PII Tests)
     match /publicProfiles/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
-      allow list: if isSignedIn()
-        && resource.data.uid is string
-        && resource.data.displayName is string;
+      allow list: if isSignedIn();
       allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
@@ -247,7 +377,10 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username', 'displayName', 'photoURL', 'avatarId', 'updatedAt'
+          'username', 'displayName', 'photoURL', 'avatarId',
+          'targetExam', 'seasonId', 'seasonXp', 'prevSeasonId', 'prevSeasonXp',
+          'totalXp', 'streakDays', 'unlockedBadgeIds', 'testsCompletedTotal',
+          'recentTestsJson', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -301,7 +434,7 @@ service cloud.firestore {
     // 5. Public Student Leaderboard (No PII)
     match /leaderboardEntries/{entryId} {
       allow get: if isValidId(entryId) && isSignedIn() && existing().isPublic == true;
-      allow list: if isSignedIn() && resource.data.isPublic == true && resource.data.score is number;
+      allow list: if isSignedIn() && resource.data.isPublic == true;
 
       allow create: if isSignedIn()
         && isValidId(entryId)
@@ -318,6 +451,108 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(entryId)
         && existing().ownerId == request.auth.uid;
+    }
+
+    // 6. Official Admin-Published Public Mock Tests
+    match /publicTests/{testId} {
+      allow get: if isValidId(testId) && (existing().isPublished == true || isAdmin());
+      allow list: if resource.data.isPublished == true;
+
+      allow create: if isAdmin()
+        && isValidId(testId)
+        && isValidPublicTest(incoming(), testId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(testId)
+        && isValidPublicTest(incoming(), testId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(testId);
+
+      // 6a. Chunked Question Slides (fetched when student attempts test)
+      match /slideChunks/{chunkId} {
+        allow get: if isValidId(testId) && isValidId(chunkId) && existing().testId == testId;
+        allow list: if isValidId(testId) && resource.data.testId == testId;
+        allow create, update: if isAdmin()
+          && isValidId(testId)
+          && isValidId(chunkId)
+          && isValidPublicTestSlideChunk(incoming(), testId, chunkId);
+        allow delete: if isAdmin() && isValidId(testId) && isValidId(chunkId);
+      }
+
+      // 6b. Official Answer Key (fetched on exam submit, never listed)
+      match /answerKey/{docId} {
+        allow get: if isValidId(testId)
+          && docId == 'key'
+          && exists(/databases/$(database)/documents/publicTests/$(testId));
+        allow list: if false;
+        allow create, update: if isAdmin()
+          && isValidId(testId)
+          && docId == 'key'
+          && isValidPublicTestAnswerKey(incoming(), testId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isAdmin() && isValidId(testId) && docId == 'key';
+      }
+    }
+
+    // 7. Student 1v1 Challenges & Profile Attemptable Tests (Zero PII)
+    match /testChallenges/{challengeId} {
+      allow get: if isValidId(challengeId)
+        && (existing().isPublic == true || isOwner(existing().ownerId));
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isSignedIn()
+        && isValidId(challengeId)
+        && isValidTestChallenge(incoming(), challengeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(challengeId)
+        && isOwner(existing().ownerId)
+        && isValidTestChallenge(incoming(), challengeId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn()
+        && isValidId(challengeId)
+        && isOwner(existing().ownerId);
+
+      // 7a. Chunked Question Slides for Profile/1v1 Challenges
+      match /slideChunks/{chunkId} {
+        allow get: if isValidId(challengeId)
+          && isValidId(chunkId)
+          && existing().challengeId == challengeId
+          && exists(/databases/$(database)/documents/testChallenges/$(challengeId))
+          && (
+            get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.isPublic == true ||
+            isOwner(get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.ownerId)
+          );
+        allow list: if isValidId(challengeId)
+          && resource.data.challengeId == challengeId
+          && exists(/databases/$(database)/documents/testChallenges/$(challengeId))
+          && (
+            get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.isPublic == true ||
+            isOwner(get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.ownerId)
+          );
+        allow create, update: if isSignedIn()
+          && isValidId(challengeId)
+          && isValidId(chunkId)
+          && isValidChallengeSlideChunk(incoming(), challengeId, chunkId)
+          && exists(/databases/$(database)/documents/testChallenges/$(challengeId))
+          && get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.ownerId == request.auth.uid;
+        allow delete: if isSignedIn()
+          && isValidId(challengeId)
+          && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/testChallenges/$(challengeId))
+          && get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.ownerId == request.auth.uid;
+      }
     }
   }
 }

@@ -1,5 +1,7 @@
 export type AnswerOption = 'A' | 'B' | 'C' | 'D' | '';
 
+export type ExamStream = 'JEE' | 'NEET' | '10th' | '12th' | 'SSC' | 'UPSC' | 'Other';
+
 export interface NormalizedBox {
   ymin: number; // 0..1000
   xmin: number; // 0..1000
@@ -14,6 +16,8 @@ export interface ExamSection {
   endQuestion: number; // 1-based inclusive
 }
 
+export type TestSection = ExamSection;
+
 export interface QuestionSlide {
   index: number; // 0-based
   questionNumber: number; // 1-based display number
@@ -22,6 +26,16 @@ export interface QuestionSlide {
   parts?: Array<{ pageNumber: number; box: NormalizedBox }>;
   imageDataUrl: string;
   sectionName?: string;
+}
+
+export interface ChallengeDuelMeta {
+  challengeId: string;
+  challengerUid: string;
+  challengerName: string;
+  challengerScore: number;
+  challengerMaxScore: number;
+  challengerAccuracyPercent: number;
+  challengerTimeSec: number;
 }
 
 export interface TestConfig {
@@ -33,6 +47,9 @@ export interface TestConfig {
   marksNegative: number;
   sections?: ExamSection[];
   detectedAnswerKey?: AnswerOption[];
+  publicTestId?: string;
+  stream?: ExamStream;
+  challengeMeta?: ChallengeDuelMeta;
 }
 
 export interface TestAttemptRecord {
@@ -45,6 +62,10 @@ export interface TestAttemptRecord {
   marksCorrect: number;
   marksNegative: number;
   sections?: ExamSection[];
+  publicTestId?: string;
+  stream?: ExamStream;
+  challengeId?: string;
+  challengeMeta?: ChallengeDuelMeta;
   status: 'awaiting_key' | 'completed';
   answers: AnswerOption[];
   markedForReview: boolean[];
@@ -71,6 +92,8 @@ export interface LeaderboardEntryRecord {
   attemptId: string;
   displayName: string;
   testTitle: string;
+  publicTestId?: string;
+  stream?: ExamStream;
   totalQuestions: number;
   correctCount: number;
   wrongCount: number;
@@ -93,9 +116,11 @@ export interface UserProfile {
   username?: string;
   displayName: string;
   email: string;
+  emailVerified?: boolean;
   photoURL?: string;
   avatarId?: string;
   phone?: string;
+  phoneVerified?: boolean;
   address?: string;
   targetExam?: string;
   twoFactorEnabled?: boolean;
@@ -114,13 +139,83 @@ export interface UserProgressRecord {
   updatedAtMs: number;
 }
 
+export interface PublicTestSummaryItem {
+  id: string;
+  testTitle: string;
+  score: number;
+  maxScore: number;
+  accuracyPercent: number;
+  totalQuestions: number;
+  totalTimeSec?: number;
+  stream?: ExamStream;
+  publicTestId?: string;
+  challengeId?: string;
+  status?: 'awaiting_key' | 'completed';
+  createdAtMs: number;
+}
+
 export interface PublicProfile {
   uid: string;
   username?: string;
   displayName: string;
   photoURL?: string;
   avatarId?: string;
+  targetExam?: string;
+  seasonId?: string;
+  seasonXp?: number;
+  prevSeasonId?: string;
+  prevSeasonXp?: number;
+  totalXp?: number;
+  streakDays?: number;
+  unlockedBadgeIds?: string[];
+  testsCompletedTotal?: number;
+  recentTests?: PublicTestSummaryItem[];
   updatedAtMs?: number;
+}
+
+export interface PublicTestRecord {
+  id: string;
+  ownerId: string;
+  testTitle: string;
+  stream: ExamStream;
+  institution: string;
+  publishedBy: string;
+  bestFor: string;
+  totalQuestions: number;
+  durationMinutes: number;
+  marksCorrect: number;
+  marksNegative: number;
+  sections?: ExamSection[];
+  chunkCount: number;
+  hasAnswerKey: boolean;
+  isPublished: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface TestChallengeRecord {
+  id: string;
+  ownerId: string;
+  attemptId: string;
+  creatorDisplayName: string;
+  creatorUsername?: string;
+  testTitle: string;
+  stream?: ExamStream;
+  publicTestId?: string;
+  totalQuestions: number;
+  durationMinutes: number;
+  marksCorrect: number;
+  marksNegative: number;
+  sections?: ExamSection[];
+  creatorScore: number;
+  creatorMaxScore: number;
+  creatorAccuracyPercent: number;
+  creatorTimeSec: number;
+  answerKey: AnswerOption[];
+  chunkCount: number;
+  isPublic: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export type PlannerTag = 'Physics' | 'Chemistry' | 'Maths' | 'Biology' | 'Revision' | 'PYQs' | 'General';

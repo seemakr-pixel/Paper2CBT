@@ -9,31 +9,54 @@ import {
   ChevronLeft,
   ChevronRight,
   Crop,
+  FileCheck2,
   FileUp,
+  Globe,
   Layers,
+  Loader2,
   MousePointerClick,
   Plus,
+  ShieldCheck,
   SlidersHorizontal,
   Split,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import { extractAnswerKeyFromPdfFile } from '../lib/answerKeyExtractor';
 import {
   processPdfToQuestionSlides,
   stitchPartsIntoSingleImage,
   type DetectionProgress,
   type RenderedPage,
 } from '../lib/pdfProcessor';
+import { formatAnswerKeyString, parseAnswerKeyInput } from '../lib/scoring';
 import { pickFreshSessionQuotes, type QuoteDrop } from '../data/quotesAndDrops';
 import type { ActiveExamDraft } from '../lib/localStore';
 import type {
   AnswerOption,
   ExamSection,
+  ExamStream,
   NormalizedBox,
   QuestionSlide,
   TestConfig,
 } from '../types';
 import { AnimatedQuoteDeck } from './AnimatedQuoteDeck';
+import { EXAM_STREAMS, StreamLogo } from './StreamLogo';
+
+export interface PublishPublicTestPayload {
+  testTitle: string;
+  stream: ExamStream;
+  institution: string;
+  publishedBy: string;
+  bestFor: string;
+  durationMinutes: number;
+  marksCorrect: number;
+  marksNegative: number;
+  sections?: ExamSection[];
+  slides: QuestionSlide[];
+  answerKey: AnswerOption[];
+}
 
 interface SetupWizardProps {
   streakDays?: number;
@@ -42,6 +65,12 @@ interface SetupWizardProps {
   rankLevel?: number;
   unlockedBadgesCount?: number;
   activeDraft?: ActiveExamDraft | null;
+  isVerifiedAdmin?: boolean;
+  isPendingAdmin?: boolean;
+  adminPublishMode?: boolean;
+  onExitAdminMode?: () => void;
+  onVerifyAdminPrompt?: () => void;
+  onPublishPublicTest?: (payload: PublishPublicTestPayload) => Promise<void>;
   onResumeDraft?: () => void;
   onDiscardDraft?: () => void;
   onOpenPlanner?: () => void;
@@ -68,6 +97,12 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   rankLevel = 1,
   unlockedBadgesCount = 0,
   activeDraft = null,
+  isVerifiedAdmin = false,
+  isPendingAdmin = false,
+  adminPublishMode = false,
+  onExitAdminMode,
+  onVerifyAdminPrompt,
+  onPublishPublicTest,
   onResumeDraft,
   onDiscardDraft,
   onOpenPlanner,
@@ -125,6 +160,19 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   } | null>(null);
   const [drawMode, setDrawMode] = useState(false);
   const [savingCrop, setSavingCrop] = useState(false);
+
+  // Admin Public Test Publish Modal State
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [pubTitle, setPubTitle] = useState('');
+  const [pubStream, setPubStream] = useState<ExamStream>('JEE');
+  const [pubInstitution, setPubInstitution] = useState('');
+  const [pubBy, setPubBy] = useState('Admin');
+  const [pubBestFor, setPubBestFor] = useState('');
+  const [pubKeyText, setPubKeyText] = useState('');
+  const [pubPublishing, setPubPublishing] = useState(false);
+  const [pubExtractingPdf, setPubExtractingPdf] = useState(false);
+  const [pubError, setPubError] = useState('');
+  const pubKeyPdfRef = useRef<HTMLInputElement>(null);
 
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const cropImageContainerRef = useRef<HTMLDivElement>(null);
@@ -502,6 +550,110 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
     ? pages.find((p) => p.pageNumber === activeCropPart.pageNumber)
     : undefined;
 
+  const trimmedForPublish = slides.slice(0, Math.max(1, totalQuestions));
+
+  const getCleanSections = (): ExamSection[] => {
+    const maxCount = trimmedForPublish.length;
+    if (!sectionsEnabled) return [];
+    return sections
+      .map((s) => ({
+        ...s,
+        name: s.name.trim() || 'Section',
+        startQuestion: Math.max(1, Math.min(maxCount, s.startQuestion)),
+        endQuestion: Math.max(1, Math.min(maxCount, s.endQuestion)),
+      }))
+      .filter((s) => s.endQuestion >= s.startQuestion);
+  };
+
+  const openPublishPublicModal = () => {
+    setPubError('');
+    setPubTitle(testTitle.trim() || 'Mock Test');
+    const inferredKey =
+      detectedAnswerKey && detectedAnswerKey.some(Boolean)
+        ? formatAnswerKeyString(detectedAnswerKey.slice(0, trimmedForPublish.length))
+        : '';
+    setPubKeyText(inferredKey);
+    if (!pubBestFor.trim()) {
+      setPubBestFor(
+        pubStream === 'JEE'
+          ? 'JEE Main & Advanced Aspirants'
+          : pubStream === 'NEET'
+            ? 'NEET UG Aspirants'
+            : `${pubStream} Exam Aspirants`
+      );
+    }
+    setPublishModalOpen(true);
+  };
+
+  const handlePublishPublicSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onPublishPublicTest || trimmedForPublish.length === 0) return;
+    if (!pubTitle.trim()) {
+      setPubError('Please enter a test name.');
+      return;
+    }
+    const cleanSections = getCleanSections();
+    const finalSlides = trimmedForPublish.map((s, i) => {
+      const qNum = i + 1;
+      const matchedSection = cleanSections.find(
+        (sec) => qNum >= sec.startQuestion && qNum <= sec.endQuestion
+      );
+      return {
+        ...s,
+        index: i,
+        questionNumber: qNum,
+        ...(matchedSection ? { sectionName: matchedSection.name } : { sectionName: undefined }),
+      };
+    });
+    const parsedKey = pubKeyText.trim()
+      ? parseAnswerKeyInput(pubKeyText, finalSlides.length)
+      : Array.from({ length: finalSlides.length }, () => '' as AnswerOption);
+
+    setPubPublishing(true);
+    setPubError('');
+    try {
+      await onPublishPublicTest({
+        testTitle: pubTitle.trim(),
+        stream: pubStream,
+        institution: pubInstitution.trim(),
+        publishedBy: pubBy.trim() || 'Admin',
+        bestFor: pubBestFor.trim() || `${pubStream} Aspirants`,
+        durationMinutes: Math.max(1, durationMinutes),
+        marksCorrect: Math.max(0, marksCorrect),
+        marksNegative: Math.max(0, marksNegative),
+        ...(cleanSections.length > 0 ? { sections: cleanSections } : {}),
+        slides: finalSlides,
+        answerKey: parsedKey,
+      });
+      setPublishModalOpen(false);
+    } catch (err) {
+      setPubError(err instanceof Error ? err.message : 'Unable to publish public test.');
+    } finally {
+      setPubPublishing(false);
+    }
+  };
+
+  const handlePubKeyPdf = async (file: File) => {
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      setPubError('Upload a valid Answer Key PDF (.pdf).');
+      return;
+    }
+    setPubExtractingPdf(true);
+    setPubError('');
+    try {
+      const { answerKey, count } = await extractAnswerKeyFromPdfFile(file, trimmedForPublish.length);
+      if (count === 0) {
+        setPubError('No clear A/B/C/D answer pairs detected in this PDF.');
+      } else {
+        setPubKeyText(formatAnswerKeyString(answerKey));
+      }
+    } catch (err) {
+      setPubError(err instanceof Error ? err.message : 'Failed to extract answer key PDF.');
+    } finally {
+      setPubExtractingPdf(false);
+    }
+  };
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-5">
       {/* Compact Hero + Daily Pulse */}
@@ -544,6 +696,28 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Admin Public Test Publishing Mode Banner */}
+      {adminPublishMode && (
+        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/80 dark:bg-indigo-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm text-indigo-950 dark:text-indigo-100">
+            <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span>
+              <strong>Admin Public Test Studio:</strong> Upload PDF, check crops &amp; sections, then tap{' '}
+              <strong>Publish Public Test</strong> in Step 3.
+            </span>
+          </div>
+          {onExitAdminMode && (
+            <button
+              type="button"
+              onClick={onExitAdminMode}
+              className="px-3 py-1 rounded-lg bg-white/80 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer"
+            >
+              Exit Studio
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Resume Unfinished Exam Draft Card */}
       {activeDraft && onResumeDraft && (
@@ -974,6 +1148,27 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 <Plus className="w-4 h-4" />
                 Add Slide
               </button>
+
+              {isVerifiedAdmin && onPublishPublicTest ? (
+                <button
+                  type="button"
+                  onClick={openPublishPublicModal}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-bold hover:bg-indigo-700 transition-colors cursor-pointer"
+                >
+                  <Globe className="w-4 h-4" />
+                  Publish Public Test
+                </button>
+              ) : isPendingAdmin && onVerifyAdminPrompt ? (
+                <button
+                  type="button"
+                  onClick={onVerifyAdminPrompt}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/35 text-indigo-700 dark:text-indigo-300 text-xs sm:text-sm font-bold cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Verify Email to Publish Publicly
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 onClick={launchExam}
@@ -1588,6 +1783,195 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN PUBLIC TEST PUBLISH MODAL */}
+      {publishModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          onClick={() => !pubPublishing && setPublishModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <StreamLogo stream={pubStream} size="md" />
+                <div>
+                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    Publish Public Test
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {trimmedForPublish.length} slides · {durationMinutes} mins · +{marksCorrect}/-{marksNegative}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={pubPublishing}
+                onClick={() => setPublishModalOpen(false)}
+                aria-label="Close"
+                className="p-2 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePublishPublicSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Test Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pubTitle}
+                  onChange={(e) => setPubTitle(e.target.value)}
+                  placeholder="e.g., JEE Main Full Mock #4"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Stream * (sets card logo &amp; filter)
+                </label>
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                  {EXAM_STREAMS.map((st) => {
+                    const selected = pubStream === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setPubStream(st)}
+                        className={`flex flex-col items-center gap-1 p-2 rounded-xl border transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <StreamLogo stream={st} size="sm" />
+                        <span className="text-[11px] font-bold">{st}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Institution
+                  </label>
+                  <input
+                    type="text"
+                    value={pubInstitution}
+                    onChange={(e) => setPubInstitution(e.target.value)}
+                    placeholder="e.g., ALLEN / NCERT"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Published By
+                  </label>
+                  <input
+                    type="text"
+                    value={pubBy}
+                    onChange={(e) => setPubBy(e.target.value)}
+                    placeholder="Admin"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Best For *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pubBestFor}
+                  onChange={(e) => setPubBestFor(e.target.value)}
+                  placeholder="e.g., Class 11 & 12 JEE 2027 Aspirants"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <FileCheck2 className="w-3.5 h-3.5 text-emerald-600" />
+                    Official Answer Key (Auto-Grades &amp; Ranks Students)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={pubExtractingPdf}
+                    onClick={() => pubKeyPdfRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
+                  >
+                    {pubExtractingPdf ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Upload className="w-3 h-3" />
+                    )}
+                    {pubExtractingPdf ? 'Scanning...' : 'Import Key PDF'}
+                  </button>
+                  <input
+                    ref={pubKeyPdfRef}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePubKeyPdf(f);
+                    }}
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={pubKeyText}
+                  onChange={(e) => setPubKeyText(e.target.value)}
+                  placeholder="Optional: Paste 1A 2C 3B 4D... or ABCD... Students get instant score + auto-leaderboard sync on submit!"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  {pubKeyText.trim()
+                    ? `${parseAnswerKeyInput(pubKeyText, trimmedForPublish.length).filter(Boolean).length} / ${trimmedForPublish.length} answers mapped`
+                    : 'Leave blank if students will enter their own answer key after submitting.'}
+                </p>
+              </div>
+
+              {pubError && (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {pubError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={pubPublishing}
+                  onClick={() => setPublishModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pubPublishing}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-bold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {pubPublishing && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {pubPublishing ? 'Uploading Slides...' : 'Publish to Tests Hub'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

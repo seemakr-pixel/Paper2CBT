@@ -27,6 +27,9 @@
           "minLength": 3,
           "maxLength": 160
         },
+        "emailVerified": {
+          "type": "boolean"
+        },
         "photoURL": {
           "type": "string",
           "maxLength": 24000
@@ -38,6 +41,9 @@
         "phone": {
           "type": "string",
           "maxLength": 20
+        },
+        "phoneVerified": {
+          "type": "boolean"
         },
         "address": {
           "type": "string",
@@ -109,7 +115,7 @@
     },
     "PublicProfile": {
       "title": "PublicProfile",
-      "description": "Public-facing student identity card with zero PII (name, username, photo/avatar only).",
+      "description": "Public-facing student card with zero PII (displayName, username, avatar, targetExam, seasonal XP, badges, and non-PII test summary).",
       "type": "object",
       "properties": {
         "uid": {
@@ -136,6 +142,40 @@
         "avatarId": {
           "type": "string",
           "maxLength": 30
+        },
+        "targetExam": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "seasonId": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "seasonXp": {
+          "type": "integer"
+        },
+        "prevSeasonId": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "prevSeasonXp": {
+          "type": "integer"
+        },
+        "totalXp": {
+          "type": "integer"
+        },
+        "streakDays": {
+          "type": "integer"
+        },
+        "unlockedBadgeIds": {
+          "type": "array"
+        },
+        "testsCompletedTotal": {
+          "type": "integer"
+        },
+        "recentTestsJson": {
+          "type": "string",
+          "maxLength": 12000
         },
         "updatedAt": {
           "type": "string",
@@ -170,7 +210,7 @@
     },
     "TestAttempt": {
       "title": "TestAttempt",
-      "description": "A PDF-based CBT mock test attempt with per-question answers, timing, answer key, and analytics.",
+      "description": "A PDF-based CBT mock test attempt with per-question answers, timing, answer key, sections, and analytics.",
       "type": "object",
       "properties": {
         "id": {
@@ -206,6 +246,18 @@
         },
         "marksNegative": {
           "type": "number"
+        },
+        "sectionsJson": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "publicTestId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stream": {
+          "type": "string",
+          "maxLength": 30
         },
         "status": {
           "type": "string",
@@ -319,6 +371,14 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "publicTestId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "stream": {
+          "type": "string",
+          "maxLength": 30
+        },
         "totalQuestions": {
           "type": "integer"
         },
@@ -364,12 +424,109 @@
         "isPublic",
         "createdAt"
       ]
+    },
+    "PublicTest": {
+      "title": "PublicTest",
+      "description": "Official Admin-published public mock test metadata readable by all aspirants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "stream": { "type": "string", "enum": ["JEE", "NEET", "10th", "12th", "SSC", "UPSC", "Other"] },
+        "institution": { "type": "string", "maxLength": 100 },
+        "publishedBy": { "type": "string", "maxLength": 60 },
+        "bestFor": { "type": "string", "maxLength": 140 },
+        "totalQuestions": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "marksCorrect": { "type": "number" },
+        "marksNegative": { "type": "number" },
+        "sectionsJson": { "type": "string", "maxLength": 8000 },
+        "chunkCount": { "type": "integer" },
+        "hasAnswerKey": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "testTitle", "stream", "institution", "publishedBy", "bestFor",
+        "totalQuestions", "durationMinutes", "marksCorrect", "marksNegative",
+        "chunkCount", "hasAnswerKey", "isPublished", "createdAt", "updatedAt"
+      ]
+    },
+    "PublicTestSlideChunk": {
+      "title": "PublicTestSlideChunk",
+      "description": "Chunked question slide batch stored under a PublicTest to stay cleanly below Firestore's 1MB doc limit.",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chunkIndex": { "type": "integer" },
+        "slidesJson": { "type": "string", "maxLength": 920000 }
+      },
+      "required": ["testId", "chunkIndex", "slidesJson"]
+    },
+    "PublicTestAnswerKey": {
+      "title": "PublicTestAnswerKey",
+      "description": "Official answer key stored separately and fetched only upon test submission.",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "answerKey": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["testId", "answerKey", "updatedAt"]
+    },
+    "TestChallenge": {
+      "title": "TestChallenge",
+      "description": "Shareable 1v1 challenge / profile-attemptable test hosted by a student with their benchmark score.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "creatorUsername": { "type": "string", "maxLength": 30 },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "stream": { "type": "string", "maxLength": 30 },
+        "publicTestId": { "type": "string", "maxLength": 128 },
+        "totalQuestions": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "marksCorrect": { "type": "number" },
+        "marksNegative": { "type": "number" },
+        "sectionsJson": { "type": "string", "maxLength": 8000 },
+        "creatorScore": { "type": "number" },
+        "creatorMaxScore": { "type": "number" },
+        "creatorAccuracyPercent": { "type": "number" },
+        "creatorTimeSec": { "type": "integer" },
+        "answerKey": { "type": "array" },
+        "chunkCount": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "attemptId", "creatorDisplayName", "testTitle",
+        "totalQuestions", "durationMinutes", "marksCorrect", "marksNegative",
+        "creatorScore", "creatorMaxScore", "creatorAccuracyPercent", "creatorTimeSec",
+        "answerKey", "chunkCount", "isPublic", "createdAt", "updatedAt"
+      ]
+    },
+    "TestChallengeSlideChunk": {
+      "title": "TestChallengeSlideChunk",
+      "description": "Chunked slides for a 1v1 profile challenge test.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chunkIndex": { "type": "integer" },
+        "slidesJson": { "type": "string", "maxLength": 920000 }
+      },
+      "required": ["challengeId", "chunkIndex", "slidesJson"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private aspirant profile documents keyed by Firebase Auth UID (email, phone, address, 2FA settings)."
+      "description": "Private aspirant profile documents keyed by Firebase Auth UID (email, phone, address, verification flags, 2FA settings)."
     },
     "/userProgress/{userId}": {
       "schema": { "$ref": "#/entities/UserProgress" },
@@ -377,7 +534,7 @@
     },
     "/publicProfiles/{userId}": {
       "schema": { "$ref": "#/entities/PublicProfile" },
-      "description": "Public student profile cards containing only displayName, username, photoURL, and avatarId (zero PII)."
+      "description": "Public student cards with zero PII (displayName, username, avatar, targetExam, seasonXp, prevSeasonXp, badges, recentTestsJson)."
     },
     "/usernames/{username}": {
       "schema": { "$ref": "#/entities/UsernameReservation" },
@@ -385,11 +542,31 @@
     },
     "/testAttempts/{attemptId}": {
       "schema": { "$ref": "#/entities/TestAttempt" },
-      "description": "Saved CBT test attempts, answer keys, per-question timings, and score analytics."
+      "description": "Saved CBT test attempts, answer keys, sections, per-question timings, and score analytics."
     },
     "/leaderboardEntries/{entryId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Public student leaderboard entries linked to completed test attempts."
+    },
+    "/publicTests/{testId}": {
+      "schema": { "$ref": "#/entities/PublicTest" },
+      "description": "Official public mock tests published by admin."
+    },
+    "/publicTests/{testId}/slideChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PublicTestSlideChunk" },
+      "description": "Chunked slides for a public mock test."
+    },
+    "/publicTests/{testId}/answerKey/{docId}": {
+      "schema": { "$ref": "#/entities/PublicTestAnswerKey" },
+      "description": "Official answer key for a public mock test."
+    },
+    "/testChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/TestChallenge" },
+      "description": "Student-hosted 1v1 challenge papers and scores visible on student profiles and challenge links."
+    },
+    "/testChallenges/{challengeId}/slideChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/TestChallengeSlideChunk" },
+      "description": "Chunked question slide batches for a 1v1 profile challenge test."
     }
   }
 }

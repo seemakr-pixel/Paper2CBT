@@ -57,7 +57,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   }> = [
     { id: 'create', label: 'Create Test', mobileLabel: 'Create', icon: FilePlus2 },
     { id: 'planner', label: 'Planner', mobileLabel: 'Planner', icon: CalendarCheck2 },
-    { id: 'saved', label: 'Saved', mobileLabel: 'Saved', icon: BookmarkCheck },
+    { id: 'saved', label: 'Tests', mobileLabel: 'Tests', icon: BookmarkCheck },
     { id: 'leaderboard', label: 'Leaderboard', mobileLabel: 'Rank', icon: Trophy },
     { id: 'about', label: 'More', mobileLabel: 'More', icon: Sparkles },
   ];

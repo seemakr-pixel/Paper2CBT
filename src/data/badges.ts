@@ -238,3 +238,40 @@ export const GENZ_BADGES: BadgeDefinition[] = [
     },
   },
 ];
+
+export interface SeasonPodiumBadgeDef {
+  id: 'season_rank_1' | 'season_rank_2' | 'season_rank_3';
+  rank: 1 | 2 | 3;
+  title: string;
+  tagline: string;
+  requirement: string;
+  accentGradient: string;
+}
+
+export const SEASON_PODIUM_BADGES: SeasonPodiumBadgeDef[] = [
+  {
+    id: 'season_rank_1',
+    rank: 1,
+    title: 'Season Sovereign #1',
+    tagline: 'Reigning #1 Ranker of the last 15-day Public Test cycle. Must defend Top 3 next reset!',
+    requirement: 'Finish Rank #1 in previous 15-day season',
+    accentGradient: 'from-amber-400 via-yellow-500 to-orange-500',
+  },
+  {
+    id: 'season_rank_2',
+    rank: 2,
+    title: 'Season Vanguard #2',
+    tagline: 'Runner-up Titan of the last 15-day Public Test cycle. Renews every season!',
+    requirement: 'Finish Rank #2 in previous 15-day season',
+    accentGradient: 'from-slate-400 via-slate-500 to-blue-600',
+  },
+  {
+    id: 'season_rank_3',
+    rank: 3,
+    title: 'Season Contender #3',
+    tagline: 'Bronze Podium Holder of the last 15-day cycle. Drops automatically if unranked next season.',
+    requirement: 'Finish Rank #3 in previous 15-day season',
+    accentGradient: 'from-orange-400 via-amber-600 to-rose-600',
+  },
+];
+

@@ -10,6 +10,7 @@ import {
   KeyRound,
   LayoutGrid,
   Sparkles,
+  Swords,
   Trophy,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
@@ -100,6 +101,32 @@ export const ExamInstructionsView: React.FC<ExamInstructionsViewProps> = ({
 
       {/* Main Scrollable Content */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-28 sm:pb-10 space-y-5">
+        {config.challengeMeta && (
+          <motion.section
+            {...cardMotion(0)}
+            className="rounded-2xl border border-orange-200 dark:border-orange-900/60 bg-gradient-to-r from-orange-50 via-amber-50/60 to-white dark:from-orange-950/35 dark:via-slate-900 dark:to-slate-900 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-orange-500 text-white flex items-center justify-center shrink-0">
+                <Swords className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-wide text-orange-700 dark:text-orange-300">
+                  1v1 Duel Active · Target to Beat
+                </p>
+                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200">
+                  Beat <strong>{config.challengeMeta.challengerName}</strong>&apos;s score (
+                  <strong className="font-mono">
+                    {config.challengeMeta.challengerScore}/{config.challengeMeta.challengerMaxScore}
+                  </strong>{' '}
+                  · {config.challengeMeta.challengerAccuracyPercent}% acc) to earn{' '}
+                  <strong className="text-amber-600 dark:text-amber-400">+10 Bonus XP</strong>!
+                </p>
+              </div>
+            </div>
+          </motion.section>
+        )}
+
         {/* Cute Animated Study Companion Greeting Banner */}
         <motion.section
           {...cardMotion(0)}
@@ -485,7 +512,7 @@ export const ExamInstructionsView: React.FC<ExamInstructionsViewProps> = ({
 
               <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
                 Tap <strong className="text-slate-800 dark:text-slate-200">Submit Answer Key</strong> right after the exam (paste keys, scan key PDF, or tap A–D) — or pick{' '}
-                <strong className="text-slate-800 dark:text-slate-200">Upload Later</strong> and add it anytime in Saved Tests!
+                <strong className="text-slate-800 dark:text-slate-200">Upload Later</strong> and add it anytime under Tests!
               </p>
             </div>
           </motion.article>
