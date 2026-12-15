@@ -225,6 +225,20 @@ export const GENZ_BADGES: BadgeDefinition[] = [
     }),
   },
   {
+    id: 'monk_unbroken',
+    title: 'Monk Mode Unbroken',
+    category: 'Planner',
+    rarity: 'Mythic',
+    tagline: '15+ mins inside Strict Monk Mode with zero tab or app switches.',
+    requirement: 'Finish 1 unbroken Focus Lock sprint (15+ min)',
+    accentGradient: 'from-violet-600 to-indigo-700',
+    evaluate: ({ xpStats }) => ({
+      unlocked: (xpStats.unbrokenFocusSessionsTotal ?? 0) >= 1,
+      current: Math.min(1, xpStats.unbrokenFocusSessionsTotal ?? 0),
+      target: 1,
+    }),
+  },
+  {
     id: 'podium_flex',
     title: 'Leaderboard Flex',
     category: 'Grind',

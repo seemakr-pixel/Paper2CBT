@@ -189,6 +189,7 @@ export interface PublicTestRecord {
   chunkCount: number;
   hasAnswerKey: boolean;
   isPublished: boolean;
+  isOfficialAdmin?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -214,6 +215,55 @@ export interface TestChallengeRecord {
   answerKey: AnswerOption[];
   chunkCount: number;
   isPublic: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type DistractionAppId =
+  | 'instagram'
+  | 'snapchat'
+  | 'youtube_shorts'
+  | 'games'
+  | 'twitter'
+  | 'whatsapp';
+
+export interface BrainDumpNote {
+  id: string;
+  text: string;
+  createdAtMs: number;
+  done: boolean;
+}
+
+export interface FocusSessionLog {
+  id: string;
+  dateKey: string;
+  hourOfDay: number;
+  durationMinutes: number;
+  completedMinutes: number;
+  monkMode: boolean;
+  breaksCount: number;
+  breakHours: number[];
+  exitReason?: string;
+  unbroken: boolean;
+  createdAtMs: number;
+}
+
+export interface FocusDuelRecord {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  hostUsername?: string;
+  goalLabel: string;
+  durationMinutes: number;
+  status: 'waiting' | 'active' | 'completed';
+  startedAtMs: number;
+  hostBreaks: number;
+  hostFinished: boolean;
+  challengerUid: string;
+  challengerName?: string;
+  challengerUsername?: string;
+  challengerBreaks: number;
+  challengerFinished: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }

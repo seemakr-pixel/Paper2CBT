@@ -14,6 +14,7 @@ import {
   Globe,
   Layers,
   Loader2,
+  Lock,
   MousePointerClick,
   Plus,
   ShieldCheck,
@@ -65,11 +66,15 @@ interface SetupWizardProps {
   rankLevel?: number;
   unlockedBadgesCount?: number;
   activeDraft?: ActiveExamDraft | null;
+  isSignedIn?: boolean;
+  currentUsername?: string;
   isVerifiedAdmin?: boolean;
   isPendingAdmin?: boolean;
   adminPublishMode?: boolean;
   onExitAdminMode?: () => void;
   onVerifyAdminPrompt?: () => void;
+  onRequireSignIn?: () => void;
+  onRequireUsername?: () => void;
   onPublishPublicTest?: (payload: PublishPublicTestPayload) => Promise<void>;
   onResumeDraft?: () => void;
   onDiscardDraft?: () => void;
@@ -97,11 +102,15 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   rankLevel = 1,
   unlockedBadgesCount = 0,
   activeDraft = null,
+  isSignedIn = false,
+  currentUsername,
   isVerifiedAdmin = false,
   isPendingAdmin = false,
   adminPublishMode = false,
   onExitAdminMode,
   onVerifyAdminPrompt,
+  onRequireSignIn,
+  onRequireUsername,
   onPublishPublicTest,
   onResumeDraft,
   onDiscardDraft,
@@ -566,8 +575,17 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   };
 
   const openPublishPublicModal = () => {
+    if (!isSignedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+    if (!isVerifiedAdmin && !currentUsername) {
+      onRequireUsername?.();
+      return;
+    }
     setPubError('');
     setPubTitle(testTitle.trim() || 'Mock Test');
+    setPubBy(isVerifiedAdmin ? 'Admin' : `@${currentUsername}`);
     const inferredKey =
       detectedAnswerKey && detectedAnswerKey.some(Boolean)
         ? formatAnswerKeyString(detectedAnswerKey.slice(0, trimmedForPublish.length))
@@ -609,6 +627,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       ? parseAnswerKeyInput(pubKeyText, finalSlides.length)
       : Array.from({ length: finalSlides.length }, () => '' as AnswerOption);
 
+    const lockedPublisher = isVerifiedAdmin
+      ? pubBy.trim() || 'Admin'
+      : `@${currentUsername || ''}`;
+
     setPubPublishing(true);
     setPubError('');
     try {
@@ -616,7 +638,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         testTitle: pubTitle.trim(),
         stream: pubStream,
         institution: pubInstitution.trim(),
-        publishedBy: pubBy.trim() || 'Admin',
+        publishedBy: lockedPublisher,
         bestFor: pubBestFor.trim() || `${pubStream} Aspirants`,
         durationMinutes: Math.max(1, durationMinutes),
         marksCorrect: Math.max(0, marksCorrect),
@@ -697,13 +719,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         )}
       </div>
 
-      {/* Admin Public Test Publishing Mode Banner */}
+      {/* Public Test Publishing Studio Mode Banner */}
       {adminPublishMode && (
         <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/80 dark:bg-indigo-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs sm:text-sm text-indigo-950 dark:text-indigo-100">
-            <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <Globe className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
             <span>
-              <strong>Admin Public Test Studio:</strong> Upload PDF, check crops &amp; sections, then tap{' '}
+              <strong>{isVerifiedAdmin ? 'Admin Public Test Studio:' : 'Community Public Test Studio:'}</strong> Upload your PDF, check crops &amp; sections, then tap{' '}
               <strong>Publish Public Test</strong> in Step 3.
             </span>
           </div>
@@ -1149,7 +1171,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 Add Slide
               </button>
 
-              {isVerifiedAdmin && onPublishPublicTest ? (
+              {onPublishPublicTest && (
                 <button
                   type="button"
                   onClick={openPublishPublicModal}
@@ -1158,16 +1180,18 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                   <Globe className="w-4 h-4" />
                   Publish Public Test
                 </button>
-              ) : isPendingAdmin && onVerifyAdminPrompt ? (
+              )}
+
+              {isPendingAdmin && !isVerifiedAdmin && onVerifyAdminPrompt && (
                 <button
                   type="button"
                   onClick={onVerifyAdminPrompt}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/35 text-indigo-700 dark:text-indigo-300 text-xs sm:text-sm font-bold cursor-pointer"
+                  className="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/35 text-indigo-700 dark:text-indigo-300 text-xs font-bold cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  Verify Email to Publish Publicly
+                  Verify Admin Email
                 </button>
-              ) : null}
+              )}
 
               <button
                 type="button"
@@ -1876,16 +1900,30 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                     Published By
+                    {!isVerifiedAdmin && <Lock className="w-3 h-3 text-slate-400" />}
                   </label>
                   <input
                     type="text"
-                    value={pubBy}
-                    onChange={(e) => setPubBy(e.target.value)}
+                    value={isVerifiedAdmin ? pubBy : `@${currentUsername || ''}`}
+                    readOnly={!isVerifiedAdmin}
+                    disabled={!isVerifiedAdmin}
+                    onChange={(e) => {
+                      if (isVerifiedAdmin) setPubBy(e.target.value);
+                    }}
                     placeholder="Admin"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className={`w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm focus:outline-none ${
+                      isVerifiedAdmin
+                        ? 'bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500'
+                        : 'bg-slate-100 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 cursor-not-allowed'
+                    }`}
                   />
+                  {!isVerifiedAdmin && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Locked to your @username (only Admin can edit)
+                    </p>
+                  )}
                 </div>
               </div>
 

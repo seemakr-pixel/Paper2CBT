@@ -16,6 +16,9 @@ export interface XPStats {
   testsCompletedTotal: number;
   plannerTasksCompletedTotal: number;
   focusSessionsCompletedTotal: number;
+  unbrokenFocusSessionsTotal: number;
+  focusDuelsWonTotal: number;
+  focusBoostArmed: boolean;
   dailyCheckInsTotal: number;
   flashRecallsCompletedTotal: number;
   pendingAttemptXpById: Record<string, number>;
@@ -103,6 +106,7 @@ const XP_DAILY_CHECKIN = 5;
 const XP_FLASH_RECALL = 6;
 export const XP_REVENGE_REDEMPTION = 2;
 export const XP_DUEL_VICTORY = 10;
+export const XP_FOCUS_DUEL_WIN = 8;
 export const STREAK_FREEZE_COST_XP = 25;
 export const MAX_STREAK_FREEZES = 3;
 
@@ -258,6 +262,9 @@ export function getXPStats(): XPStats {
         testsCompletedTotal: Math.max(0, Number(parsed.testsCompletedTotal) || 0),
         plannerTasksCompletedTotal: Math.max(0, Number(parsed.plannerTasksCompletedTotal) || 0),
         focusSessionsCompletedTotal: Math.max(0, Number(parsed.focusSessionsCompletedTotal) || 0),
+        unbrokenFocusSessionsTotal: Math.max(0, Number(parsed.unbrokenFocusSessionsTotal) || 0),
+        focusDuelsWonTotal: Math.max(0, Number(parsed.focusDuelsWonTotal) || 0),
+        focusBoostArmed: Boolean(parsed.focusBoostArmed),
         dailyCheckInsTotal: Math.max(0, Number(parsed.dailyCheckInsTotal) || 0),
         flashRecallsCompletedTotal: Math.max(0, Number(parsed.flashRecallsCompletedTotal) || 0),
         pendingAttemptXpById: sanitizeNumberRecord(parsed.pendingAttemptXpById),
@@ -296,6 +303,9 @@ export function getXPStats(): XPStats {
     testsCompletedTotal: 0,
     plannerTasksCompletedTotal: 0,
     focusSessionsCompletedTotal: 0,
+    unbrokenFocusSessionsTotal: 0,
+    focusDuelsWonTotal: 0,
+    focusBoostArmed: false,
     dailyCheckInsTotal: 0,
     flashRecallsCompletedTotal: 0,
     pendingAttemptXpById: {},
@@ -421,12 +431,13 @@ export function awardFinalAssessmentXP(
 ): {
   celebrationXp: number;
   stats: XPStats;
+  monkBoostApplied: boolean;
 } {
   let current = getXPStats();
   const gradedMarker = `${attemptId}__graded`;
 
   if (current.awardedAttemptIds.includes(gradedMarker)) {
-    return { celebrationXp: 0, stats: current };
+    return { celebrationXp: 0, stats: current, monkBoostApplied: false };
   }
 
   const submitMarker = `${attemptId}__submit`;
@@ -448,8 +459,11 @@ export function awardFinalAssessmentXP(
     Math.max(0, Math.round(correctCount)) * XP_PER_CORRECT_ANSWER -
     Math.max(0, Math.round(wrongCount)) * XP_PENALTY_WRONG_ANSWER;
 
-  const rawCombinedForTest = submitXp + accuracyDeltaXp + streakBonusXp;
-  const celebrationXp = Math.max(0, rawCombinedForTest);
+  const rawCombinedForTest = Math.max(0, submitXp + accuracyDeltaXp + streakBonusXp);
+  const monkBoostApplied = Boolean(current.focusBoostArmed && rawCombinedForTest > 0);
+  const celebrationXp = monkBoostApplied
+    ? Math.ceil(rawCombinedForTest * 1.25)
+    : rawCombinedForTest;
 
   const updatedPending = { ...current.pendingAttemptXpById };
   delete updatedPending[attemptId];
@@ -471,6 +485,7 @@ export function awardFinalAssessmentXP(
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
     lastStreakBonusDate: streakBonusXp > 0 ? today : current.lastStreakBonusDate,
     testsCompletedTotal: current.testsCompletedTotal + 1,
+    focusBoostArmed: monkBoostApplied ? false : current.focusBoostArmed,
     pendingAttemptXpById: updatedPending,
     xpByAttemptId: {
       ...current.xpByAttemptId,
@@ -484,7 +499,7 @@ export function awardFinalAssessmentXP(
   };
 
   saveXPStats(next);
-  return { celebrationXp, stats: next };
+  return { celebrationXp, stats: next, monkBoostApplied };
 }
 
 /**
@@ -704,19 +719,23 @@ export function awardDailyCheckInXP(dateKey: string): { earnedXp: number; stats:
 
 /**
  * Non-test XP booster #3: Completing a Focus Timer sprint.
+ * Unbroken >= 15 min sprints also arm a 1.25x Deep Work multiplier for your next graded test!
  */
 export function awardFocusSprintXP(
   sprintId: string,
-  minutesCompleted: number
-): { earnedXp: number; stats: XPStats } {
+  minutesCompleted: number,
+  unbroken = true
+): { earnedXp: number; stats: XPStats; armedBoost: boolean } {
   const current = getXPStats();
   const key = `focus_${sprintId}`;
   if (current.awardedNonTestKeys.includes(key)) {
-    return { earnedXp: 0, stats: current };
+    return { earnedXp: 0, stats: current, armedBoost: false };
   }
   const today = todayDateKey();
   const earnedXp = Math.max(4, Math.min(25, Math.round(minutesCompleted / 3)));
   const streak = advanceStreak(current, true);
+  const qualifyUnbroken = unbroken && minutesCompleted >= 15;
+  const armedBoost = qualifyUnbroken && !current.focusBoostArmed;
 
   const next: XPStats = {
     ...current,
@@ -728,6 +747,9 @@ export function awardFocusSprintXP(
     streakFreezes: streak.streakFreezes,
     lastFreezeSavedDate: streak.lastFreezeSavedDate,
     focusSessionsCompletedTotal: current.focusSessionsCompletedTotal + 1,
+    unbrokenFocusSessionsTotal:
+      current.unbrokenFocusSessionsTotal + (qualifyUnbroken ? 1 : 0),
+    focusBoostArmed: qualifyUnbroken ? true : current.focusBoostArmed,
     xpByNonTestKey: {
       ...current.xpByNonTestKey,
       [key]: earnedXp,
@@ -739,7 +761,42 @@ export function awardFocusSprintXP(
     awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
   };
   saveXPStats(next);
-  return { earnedXp, stats: next };
+  return { earnedXp, stats: next, armedBoost };
+}
+
+/**
+ * 1v1 Live Focus Duel Win Bonus: +8 XP for finishing a synchronized focus sprint cleaner than your opponent.
+ */
+export function awardFocusDuelWinXP(duelId: string): { earnedXp: number; stats: XPStats } {
+  const current = getXPStats();
+  const key = `focusduel_${duelId}`;
+  if (!duelId || current.awardedNonTestKeys.includes(key)) {
+    return { earnedXp: 0, stats: current };
+  }
+  const today = todayDateKey();
+  const streak = advanceStreak(current, true);
+  const next: XPStats = {
+    ...current,
+    totalXp: current.totalXp + XP_FOCUS_DUEL_WIN,
+    todayXp: (current.todayDate === today ? current.todayXp : 0) + XP_FOCUS_DUEL_WIN,
+    todayDate: today,
+    streakDays: streak.streakDays,
+    lastActiveDate: streak.lastActiveDate,
+    streakFreezes: streak.streakFreezes,
+    lastFreezeSavedDate: streak.lastFreezeSavedDate,
+    focusDuelsWonTotal: current.focusDuelsWonTotal + 1,
+    xpByNonTestKey: {
+      ...current.xpByNonTestKey,
+      [key]: XP_FOCUS_DUEL_WIN,
+    },
+    awardDateByItemId: {
+      ...current.awardDateByItemId,
+      [key]: today,
+    },
+    awardedNonTestKeys: [...current.awardedNonTestKeys, key].slice(-600),
+  };
+  saveXPStats(next);
+  return { earnedXp: XP_FOCUS_DUEL_WIN, stats: next };
 }
 
 /**
@@ -950,6 +1007,10 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
       unseenRecalls++;
       unseenTotalXp += XP_FLASH_RECALL;
       if (key === `recall_${today}`) unseenTodayXp += XP_FLASH_RECALL;
+    } else if (key.startsWith('focusduel_')) {
+      const fdXp = local.xpByNonTestKey[key] ?? XP_FOCUS_DUEL_WIN;
+      unseenTotalXp += fdXp;
+      if (local.awardDateByItemId[key] === today) unseenTodayXp += fdXp;
     } else if (key.startsWith('focus_')) {
       unseenFocus++;
       const fXp = local.xpByNonTestKey[key] ?? 6;
@@ -1047,6 +1108,15 @@ export function mergeXPStatsFromCloud(cloudStats: Partial<XPStats> | null | unde
       local.focusSessionsCompletedTotal,
       (Number(cloudStats.focusSessionsCompletedTotal) || 0) + unseenFocus
     ),
+    unbrokenFocusSessionsTotal: Math.max(
+      local.unbrokenFocusSessionsTotal,
+      Number(cloudStats.unbrokenFocusSessionsTotal) || 0
+    ),
+    focusDuelsWonTotal: Math.max(
+      local.focusDuelsWonTotal,
+      Number(cloudStats.focusDuelsWonTotal) || 0
+    ),
+    focusBoostArmed: Boolean(local.focusBoostArmed || cloudStats.focusBoostArmed),
     dailyCheckInsTotal: Math.max(
       local.dailyCheckInsTotal,
       (Number(cloudStats.dailyCheckInsTotal) || 0) + unseenCheckIns

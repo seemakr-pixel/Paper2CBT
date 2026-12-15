@@ -48,6 +48,7 @@ import {
   searchPublicProfiles,
   signOutUser,
   syncPublicProfile,
+  updatePublicTestAttributionInCloud,
   updateTestAttemptGradingInCloud,
   upsertUserProfile,
 } from './firebase';
@@ -156,6 +157,7 @@ function AppContent() {
   const [profileInitialTab, setProfileInitialTab] = useState<'edit' | 'badges' | 'security'>('edit');
   const [visitedStudent, setVisitedStudent] = useState<PublicProfile | null>(null);
   const [incomingChallenge, setIncomingChallenge] = useState<TestChallengeRecord | null>(null);
+  const [pendingFocusDuelId, setPendingFocusDuelId] = useState<string | null>(null);
   const [acceptingChallenge, setAcceptingChallenge] = useState(false);
   const [twoFactorPending, setTwoFactorPending] = useState(false);
   const [progressSyncRev, setProgressSyncRev] = useState(0);
@@ -203,20 +205,37 @@ function AppContent() {
     }, 4000);
   }, []);
 
-  // Load incoming 1v1 challenge if user opened a shared ?challenge=<id> link
+  // Load incoming 1v1 challenge or ?focusDuel=<id> room link
   useEffect(() => {
-    const chId = new URLSearchParams(window.location.search).get('challenge');
-    if (!chId || !chId.trim()) return;
-    fetchTestChallengeFromCloud(chId.trim())
-      .then((found) => {
-        if (found) {
-          setIncomingChallenge(found);
-        } else {
-          showToast('This 1v1 challenge link is expired or unavailable.');
-        }
-      })
-      .catch(() => undefined);
+    const params = new URLSearchParams(window.location.search);
+    const chId = params.get('challenge');
+    if (chId && chId.trim()) {
+      fetchTestChallengeFromCloud(chId.trim())
+        .then((found) => {
+          if (found) {
+            setIncomingChallenge(found);
+          } else {
+            showToast('This 1v1 challenge link is expired or unavailable.');
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    const focusDuelId = params.get('focusDuel');
+    if (focusDuelId && focusDuelId.trim()) {
+      setPendingFocusDuelId(focusDuelId.trim());
+      setActiveTab('planner');
+      setScreen({ mode: 'tabs' });
+      window.history.replaceState({}, '', window.location.pathname);
+    }
   }, [showToast]);
+
+  useEffect(() => {
+    if (authReady && pendingFocusDuelId && !user) {
+      setAuthModalOpen(true);
+      showToast('Sign in to enter the live 1v1 Focus Duel room!');
+    }
+  }, [authReady, pendingFocusDuelId, user, showToast]);
 
   useEffect(() => {
     if (
@@ -786,7 +805,11 @@ function AppContent() {
         }
       }
 
-      const { celebrationXp: baseRewardXp, stats: afterBaseXp } = awardFinalAssessmentXP(
+      const {
+        celebrationXp: baseRewardXp,
+        stats: afterBaseXp,
+        monkBoostApplied,
+      } = awardFinalAssessmentXP(
         gradedRecord.id,
         stats.attemptedCount,
         stats.correctCount,
@@ -821,13 +844,11 @@ function AppContent() {
 
       if (duelBonusXp > 0 && config.challengeMeta) {
         showToast(
-          `1v1 Victory! Beat ${config.challengeMeta.challengerName} (+${duelBonusXp} Bonus XP)!`
+          `1v1 Victory! Beat ${config.challengeMeta.challengerName} (+${duelBonusXp} Bonus XP)${monkBoostApplied ? ' + 1.25x Monk Boost!' : '!'}`
         );
       } else {
         showToast(
-          gradedRecord.publishedToLeaderboard
-            ? 'Test auto-graded & synced to Leaderboard!'
-            : 'Test auto-graded!'
+          `${gradedRecord.publishedToLeaderboard ? 'Test auto-graded & synced to Leaderboard!' : 'Test auto-graded!'}${monkBoostApplied ? ' (+25% Monk Boost applied!)' : ''}`
         );
       }
       return;
@@ -945,7 +966,7 @@ function AppContent() {
       }
     }
 
-    const { celebrationXp: rewardXp, stats: afterBaseXp } = awardFinalAssessmentXP(
+    const { celebrationXp: rewardXp, stats: afterBaseXp, monkBoostApplied } = awardFinalAssessmentXP(
       attempt.id,
       stats.attemptedCount,
       stats.correctCount,
@@ -979,8 +1000,8 @@ function AppContent() {
     void syncAttemptChallengeInBackground(updated, slides);
     showToast(
       duelBonusXp > 0
-        ? `1v1 Victory vs ${updated.challengeMeta?.challengerName}! (+${duelBonusXp} Bonus XP)`
-        : 'Score calculated & synced to Leaderboard!'
+        ? `1v1 Victory vs ${updated.challengeMeta?.challengerName}! (+${duelBonusXp} Bonus XP)${monkBoostApplied ? ' (+25% Monk Boost applied!)' : ''}`
+        : `Score calculated & synced to Leaderboard!${monkBoostApplied ? ' (+25% Monk Boost applied!)' : ''}`
     );
   };
 
@@ -1205,6 +1226,23 @@ function AppContent() {
     showToast('Public test removed from Tests Hub.');
   };
 
+  const handleUpdatePublicTestAuthor = async (testId: string, publishedBy: string) => {
+    const res = await updatePublicTestAttributionInCloud(testId, publishedBy);
+    setPublicTests((prev) =>
+      prev.map((t) =>
+        t.id === testId
+          ? {
+              ...t,
+              publishedBy: res.publishedBy,
+              isOfficialAdmin: res.isOfficialAdmin,
+            }
+          : t
+      )
+    );
+    showToast(`Updated publisher to ${res.publishedBy}`);
+    return res;
+  };
+
   const handlePublishLeaderboard = async (attempt: TestAttemptRecord) => {
     if (!user) throw new Error('Sign in required.');
     const publicLabel =
@@ -1364,6 +1402,8 @@ function AppContent() {
                 rankLevel={rankTier.level}
                 unlockedBadgesCount={unlockedBadgesCount}
                 activeDraft={savedDraftState?.draft || null}
+                isSignedIn={Boolean(user)}
+                currentUsername={userProfile?.username}
                 isVerifiedAdmin={isVerifiedAdmin}
                 isPendingAdmin={isPendingAdmin}
                 adminPublishMode={adminPublishMode}
@@ -1372,6 +1412,16 @@ function AppContent() {
                   setProfileInitialTab('edit');
                   setProfileModalOpen(true);
                   showToast('Verify shivangswaraj@gmail.com or sign in with Google to publish Public Tests.');
+                }}
+                onRequireSignIn={handleOpenSignIn}
+                onRequireUsername={() => {
+                  if (user) {
+                    setPromptUsernameForUser(user);
+                    setAuthModalOpen(true);
+                  } else {
+                    handleOpenSignIn();
+                  }
+                  showToast('Claim your @username first so your name appears under your published test!');
                 }}
                 onPublishPublicTest={handlePublishPublicTest}
                 onResumeDraft={() => {
@@ -1403,6 +1453,14 @@ function AppContent() {
               <PlannerView
                 xpStats={xpStats}
                 syncRevision={progressSyncRev}
+                currentUid={user?.uid || null}
+                currentDisplayName={
+                  userProfile?.displayName || user?.displayName || 'Aspirant'
+                }
+                currentUsername={userProfile?.username}
+                initialFocusDuelId={pendingFocusDuelId}
+                onClearInitialFocusDuel={() => setPendingFocusDuelId(null)}
+                onRequireSignIn={handleOpenSignIn}
                 onXPChanged={(next, msg) => {
                   setXpStats(next);
                   if (msg) showToast(msg);
@@ -1417,11 +1475,14 @@ function AppContent() {
                 publicTests={publicTests}
                 publicTestsLoading={publicTestsLoading}
                 initialSubTab={savedInitialSubTab}
+                currentUid={user?.uid || null}
+                isSignedIn={Boolean(user)}
                 isVerifiedAdmin={isVerifiedAdmin}
                 isPendingAdmin={isPendingAdmin}
                 onRefreshPublicTests={refreshPublicTests}
                 onAttemptPublicTest={handleAttemptPublicTest}
                 onDeletePublicTest={handleDeletePublicTest}
+                onUpdatePublicTestAuthor={handleUpdatePublicTestAuthor}
                 onOpenAdminPublish={() => {
                   setAdminPublishMode(true);
                   setActiveTab('create');
@@ -1430,8 +1491,9 @@ function AppContent() {
                 onVerifyAdminPrompt={() => {
                   setProfileInitialTab('edit');
                   setProfileModalOpen(true);
-                  showToast('Verify shivangswaraj@gmail.com once via Google or Email link to unlock Public Test publishing.');
+                  showToast('Verify shivangswaraj@gmail.com once via Google or Email link for Admin privileges.');
                 }}
+                onRequireSignIn={handleOpenSignIn}
                 onViewReport={handleOpenReport}
                 onEnterKey={handleOpenEnterKey}
                 onRetake={handleRetake}

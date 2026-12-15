@@ -445,6 +445,7 @@
         "chunkCount": { "type": "integer" },
         "hasAnswerKey": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
+        "isOfficialAdmin": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -452,6 +453,35 @@
         "id", "ownerId", "testTitle", "stream", "institution", "publishedBy", "bestFor",
         "totalQuestions", "durationMinutes", "marksCorrect", "marksNegative",
         "chunkCount", "hasAnswerKey", "isPublished", "createdAt", "updatedAt"
+      ]
+    },
+    "FocusDuel": {
+      "title": "FocusDuel",
+      "description": "Synchronized 1v1 Focus Lock accountability room where two students sprint side-by-side.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hostUsername": { "type": "string", "maxLength": 30 },
+        "goalLabel": { "type": "string", "maxLength": 80 },
+        "durationMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["waiting", "active", "completed"] },
+        "startedAtMs": { "type": "integer" },
+        "hostBreaks": { "type": "integer" },
+        "hostFinished": { "type": "boolean" },
+        "challengerUid": { "type": "string", "maxLength": 128 },
+        "challengerName": { "type": "string", "maxLength": 80 },
+        "challengerUsername": { "type": "string", "maxLength": 30 },
+        "challengerBreaks": { "type": "integer" },
+        "challengerFinished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "hostUid", "hostName", "goalLabel", "durationMinutes", "status",
+        "startedAtMs", "hostBreaks", "hostFinished", "challengerUid",
+        "challengerBreaks", "challengerFinished", "createdAt", "updatedAt"
       ]
     },
     "PublicTestSlideChunk": {
@@ -567,6 +597,10 @@
     "/testChallenges/{challengeId}/slideChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/TestChallengeSlideChunk" },
       "description": "Chunked question slide batches for a 1v1 profile challenge test."
+    },
+    "/focusDuels/{duelId}": {
+      "schema": { "$ref": "#/entities/FocusDuel" },
+      "description": "Synchronized 1v1 Focus Lock accountability sprint rooms."
     }
   }
 }

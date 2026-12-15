@@ -1,27 +1,50 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  BellOff,
   Brain,
   CalendarDays,
   Check,
   CheckCircle2,
+  Copy,
   Flame,
   Headphones,
+  Lock,
+  NotebookPen,
   Pause,
   Play,
   Plus,
   RotateCcw,
   Shield,
+  ShieldCheck,
   Sparkles,
+  Swords,
   Trash2,
   Volume2,
+  Zap,
 } from 'lucide-react';
 import {
+  createFocusDuelInCloud,
+  deleteFocusDuelInCloud,
+  joinFocusDuelInCloud,
+  subscribeFocusDuel,
+  updateFocusDuelStateInCloud,
+} from '../firebase';
+import {
+  computeFocusInsights,
   createPlannerTask,
+  DISTRACTION_APPS,
   getSavedDailyMood,
   getTodaysWarmup,
+  loadBrainDumpNotes,
+  loadFocusLogs,
   loadPlannerTasks,
+  loadPledgeApps,
+  recordFocusLog,
+  saveBrainDumpNotes,
   saveDailyMood,
   savePlannerTasks,
+  savePledgeApps,
 } from '../lib/plannerStore';
 import { formatDuration } from '../lib/scoring';
 import {
@@ -32,6 +55,7 @@ import {
 import {
   awardDailyCheckInXP,
   awardFlashRecallXP,
+  awardFocusDuelWinXP,
   awardFocusSprintXP,
   awardPlannerTaskXP,
   buyStreakFreezeWithXP,
@@ -43,11 +67,26 @@ import {
   todayDateKey,
   type XPStats,
 } from '../lib/xpStore';
-import type { PlannerPriority, PlannerTag, PlannerTask } from '../types';
+import type {
+  BrainDumpNote,
+  DistractionAppId,
+  FocusDuelRecord,
+  FocusSessionLog,
+  PlannerPriority,
+  PlannerTag,
+  PlannerTask,
+} from '../types';
+import { MonkModeOverlay } from './MonkModeOverlay';
 
 interface PlannerViewProps {
   xpStats: XPStats;
   syncRevision?: number;
+  currentUid?: string | null;
+  currentDisplayName?: string;
+  currentUsername?: string;
+  initialFocusDuelId?: string | null;
+  onClearInitialFocusDuel?: () => void;
+  onRequireSignIn?: () => void;
   onXPChanged: (next: XPStats, toastMsg?: string) => void;
   onPlannerDataChanged?: () => void;
 }
@@ -88,6 +127,12 @@ function getTomorrowKey(): string {
 export const PlannerView: React.FC<PlannerViewProps> = ({
   xpStats,
   syncRevision = 0,
+  currentUid = null,
+  currentDisplayName = 'Aspirant',
+  currentUsername,
+  initialFocusDuelId = null,
+  onClearInitialFocusDuel,
+  onRequireSignIn,
   onXPChanged,
   onPlannerDataChanged,
 }) => {
@@ -111,19 +156,41 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
   const [warmupFlipped, setWarmupFlipped] = useState(false);
   const warmupDoneToday = xpStats.awardedNonTestKeys.includes(`recall_${todayKey}`);
 
-  // Focus Lock Pomodoro Timer + Multi-Preset Study Sound Engine
+  // Focus Lock & Monk Mode State
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [monkModeOpen, setMonkModeOpen] = useState(false);
   const [focusGoalLabel, setFocusGoalLabel] = useState('Zero-distraction MCQ sprint');
   const [soundPreset, setSoundPreset] = useState<StudySoundPreset>('off');
   const [soundVolume, setSoundVolume] = useState(60);
   const [alwaysPlaySound, setAlwaysPlaySound] = useState(true);
 
+  const [pledgedApps, setPledgedApps] = useState<DistractionAppId[]>(() => loadPledgeApps());
+  const [dndReady, setDndReady] = useState(false);
+  const [sessionBreaksCount, setSessionBreaksCount] = useState(0);
+  const sessionBreaksRef = useRef(0);
+  const sessionBreakHoursRef = useRef<number[]>([]);
+  const monkWasOpenRef = useRef(false);
+
+  // Brain-Dump Scratchpad + Focus Insights
+  const [brainDumpNotes, setBrainDumpNotes] = useState<BrainDumpNote[]>(() => loadBrainDumpNotes());
+  const [brainDumpInput, setBrainDumpInput] = useState('');
+  const [focusLogs, setFocusLogs] = useState<FocusSessionLog[]>(() => loadFocusLogs());
+
+  // 1v1 Live Focus Duel State
+  const [activeDuel, setActiveDuel] = useState<FocusDuelRecord | null>(null);
+  const [duelCodeInput, setDuelCodeInput] = useState('');
+  const [duelBusy, setDuelBusy] = useState(false);
+  const [duelFeedback, setDuelFeedback] = useState<string | null>(null);
+  const [duelCopied, setDuelCopied] = useState(false);
+
   const audioEngineRef = useRef<StudyAudioEngine | null>(null);
   const isFirstRenderRef = useRef(true);
   const onPlannerDataChangedRef = useRef(onPlannerDataChanged);
   onPlannerDataChangedRef.current = onPlannerDataChanged;
+  const onXPChangedRef = useRef(onXPChanged);
+  onXPChangedRef.current = onXPChanged;
 
   useEffect(() => {
     if (syncRevision > 0) {
@@ -141,19 +208,27 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
     onPlannerDataChangedRef.current?.();
   }, [tasks]);
 
-  // Manage pure Web Audio Study Vibes (Brown Noise, Rain Mood, Library Hum, Lo-Fi Chords)
+  useEffect(() => {
+    savePledgeApps(pledgedApps);
+  }, [pledgedApps]);
+
+  useEffect(() => {
+    saveBrainDumpNotes(brainDumpNotes);
+  }, [brainDumpNotes]);
+
+  // Manage pure Web Audio Study Vibes
   useEffect(() => {
     if (!audioEngineRef.current) {
       audioEngineRef.current = new StudyAudioEngine();
     }
     const engine = audioEngineRef.current;
-    const shouldPlay = soundPreset !== 'off' && (alwaysPlaySound || timerRunning);
+    const shouldPlay = soundPreset !== 'off' && (alwaysPlaySound || timerRunning || monkModeOpen);
     if (shouldPlay) {
       engine.start(soundPreset, soundVolume / 100);
     } else {
       engine.stop();
     }
-  }, [soundPreset, alwaysPlaySound, timerRunning]);
+  }, [soundPreset, alwaysPlaySound, timerRunning, monkModeOpen]);
 
   useEffect(() => {
     audioEngineRef.current?.setVolume(soundVolume / 100);
@@ -165,6 +240,139 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
     };
   }, []);
 
+  // Auto-join ?focusDuel=<id> link when signed in
+  useEffect(() => {
+    if (!initialFocusDuelId || !currentUid) return;
+    let cancelled = false;
+    setDuelBusy(true);
+    setDuelFeedback(null);
+    joinFocusDuelInCloud({
+      duelId: initialFocusDuelId,
+      challengerName: currentDisplayName,
+      challengerUsername: currentUsername,
+    })
+      .then((joined) => {
+        if (cancelled) return;
+        setActiveDuel(joined);
+        setFocusMinutes(joined.durationMinutes);
+        setSecondsLeft(joined.durationMinutes * 60);
+        setFocusGoalLabel(joined.goalLabel);
+        setDuelFeedback(`Joined 1v1 Focus Duel with ${joined.hostUsername ? '@' + joined.hostUsername : joined.hostName}!`);
+        onClearInitialFocusDuel?.();
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setDuelFeedback(err instanceof Error ? err.message : 'Unable to join Focus Duel.');
+        onClearInitialFocusDuel?.();
+      })
+      .finally(() => {
+        if (!cancelled) setDuelBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    initialFocusDuelId,
+    currentUid,
+    currentDisplayName,
+    currentUsername,
+    onClearInitialFocusDuel,
+  ]);
+
+  // Real-time Firestore listener for Active Focus Duel
+  const activeDuelId = activeDuel?.id || null;
+  useEffect(() => {
+    if (!activeDuelId || !currentUid) return;
+    const unsub = subscribeFocusDuel(
+      activeDuelId,
+      (updated) => {
+        if (!updated) {
+          setActiveDuel(null);
+          return;
+        }
+        setActiveDuel(updated);
+      },
+      (err) => {
+        setDuelFeedback(err.message || 'Live Focus Duel connection lost.');
+      }
+    );
+    return unsub;
+  }, [activeDuelId, currentUid]);
+
+  // Track Monk Mode open state in ref for timer completion handler
+  useEffect(() => {
+    monkWasOpenRef.current = monkModeOpen;
+  }, [monkModeOpen]);
+
+  const activeDuelRef = useRef<FocusDuelRecord | null>(null);
+  activeDuelRef.current = activeDuel;
+
+  const completeSprintReward = useCallback(
+    (minutesDone: number, usedMonkMode: boolean, exitReason?: string) => {
+      const breaks = sessionBreaksRef.current;
+      const unbroken = breaks === 0 && !exitReason;
+      const nextLogs = recordFocusLog({
+        hourOfDay: new Date().getHours(),
+        durationMinutes: focusMinutes,
+        completedMinutes: minutesDone,
+        monkMode: usedMonkMode,
+        breaksCount: breaks,
+        breakHours: [...sessionBreakHoursRef.current],
+        ...(exitReason ? { exitReason } : {}),
+        unbroken,
+      });
+      setFocusLogs(nextLogs);
+
+      let latestStats = xpStats;
+      let toastParts: string[] = [];
+
+      if (minutesDone >= 5) {
+        const sprintId = `${Date.now()}_${minutesDone}`;
+        const sprintRes = awardFocusSprintXP(sprintId, minutesDone, unbroken);
+        latestStats = sprintRes.stats;
+        toastParts.push(
+          unbroken
+            ? `Focus Sprint unbroken! +${sprintRes.earnedXp} XP${sprintRes.armedBoost ? ' + 1.25x Next-Test Boost armed!' : '!'}`
+            : `Logged ${minutesDone}m sprint (+${sprintRes.earnedXp} XP).`
+        );
+      }
+
+      const duel = activeDuelRef.current;
+      if (duel && currentUid && minutesDone >= focusMinutes) {
+        const isHost = duel.hostUid === currentUid;
+        const myBreaks = breaks;
+        const oppBreaks = isHost ? duel.challengerBreaks : duel.hostBreaks;
+        const duelCleanWin = duel.challengerUid && (myBreaks <= oppBreaks || unbroken);
+        void updateFocusDuelStateInCloud(duel, {
+          status:
+            (isHost && duel.challengerFinished) || (!isHost && duel.hostFinished)
+              ? 'completed'
+              : duel.status,
+          ...(isHost ? { hostFinished: true } : { challengerFinished: true }),
+        }).catch(() => undefined);
+
+        if (duelCleanWin) {
+          const winRes = awardFocusDuelWinXP(duel.id);
+          latestStats = winRes.stats;
+          if (winRes.earnedXp > 0) {
+            toastParts.push(`+${winRes.earnedXp} Focus Duel Win XP!`);
+          }
+        }
+      }
+
+      sessionBreaksRef.current = 0;
+      sessionBreakHoursRef.current = [];
+      setSessionBreaksCount(0);
+
+      if (toastParts.length > 0) {
+        onXPChangedRef.current(latestStats, toastParts.join(' · '));
+      } else {
+        onXPChangedRef.current(latestStats);
+      }
+    },
+    [focusMinutes, currentUid, xpStats]
+  );
+
   // Countdown tick
   useEffect(() => {
     if (!timerRunning) return;
@@ -173,16 +381,16 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
         if (prev <= 1) {
           window.clearInterval(id);
           setTimerRunning(false);
-          const sprintId = `${Date.now()}_${focusMinutes}`;
-          const { earnedXp, stats } = awardFocusSprintXP(sprintId, focusMinutes);
-          onXPChanged(stats, `Focus Sprint finished! +${earnedXp} XP earned!`);
+          const usedMonk = monkWasOpenRef.current;
+          setMonkModeOpen(false);
+          completeSprintReward(focusMinutes, usedMonk);
           return focusMinutes * 60;
         }
         return prev - 1;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [timerRunning, focusMinutes, onXPChanged]);
+  }, [timerRunning, focusMinutes, completeSprintReward]);
 
   const dayTasks = useMemo(
     () => tasks.filter((t) => t.dateKey === activeDateKey),
@@ -193,6 +401,8 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
     () => dayTasks.filter((t) => t.completed).length,
     [dayTasks]
   );
+
+  const focusInsights = useMemo(() => computeFocusInsights(focusLogs), [focusLogs]);
 
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
@@ -272,9 +482,166 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
   const handleFinishSprintEarly = () => {
     if (elapsedMin < 5) return;
     setTimerRunning(false);
-    const { earnedXp, stats } = awardFocusSprintXP(`${Date.now()}_early`, elapsedMin);
+    setMonkModeOpen(false);
+    completeSprintReward(elapsedMin, monkModeOpen);
     setSecondsLeft(focusMinutes * 60);
-    onXPChanged(stats, `Logged ${elapsedMin} min focus sprint! +${earnedXp} XP!`);
+  };
+
+  const handleTogglePledgeApp = (appId: DistractionAppId) => {
+    setPledgedApps((prev) =>
+      prev.includes(appId) ? prev.filter((a) => a !== appId) : [...prev, appId]
+    );
+  };
+
+  const handleArmDndReadiness = async () => {
+    setDndReady((v) => !v);
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // ignore denied notification permission
+      }
+    }
+  };
+
+  const handleLaunchMonkMode = () => {
+    if (secondsLeft === focusMinutes * 60) {
+      sessionBreaksRef.current = 0;
+      sessionBreakHoursRef.current = [];
+      setSessionBreaksCount(0);
+    }
+    setTimerRunning(true);
+    setMonkModeOpen(true);
+
+    if (activeDuel && currentUid === activeDuel.hostUid && activeDuel.status === 'waiting') {
+      void updateFocusDuelStateInCloud(activeDuel, {
+        status: 'active',
+        startedAtMs: Date.now(),
+      }).catch(() => undefined);
+    }
+  };
+
+  const handleMonkBreakDetected = useCallback((hourOfDay: number) => {
+    sessionBreaksRef.current += 1;
+    sessionBreakHoursRef.current = [...sessionBreakHoursRef.current, hourOfDay];
+    setSessionBreaksCount(sessionBreaksRef.current);
+
+    const duel = activeDuelRef.current;
+    if (duel && currentUid) {
+      const isHost = duel.hostUid === currentUid;
+      void updateFocusDuelStateInCloud(
+        duel,
+        isHost ? { hostBreaks: sessionBreaksRef.current } : { challengerBreaks: sessionBreaksRef.current }
+      ).catch(() => undefined);
+    }
+  }, [currentUid]);
+
+  const handleMonkConfirmExit = (reason: string, claimIfEligible: boolean) => {
+    setTimerRunning(false);
+    setMonkModeOpen(false);
+    const doneMin = claimIfEligible ? elapsedMin : 0;
+    completeSprintReward(doneMin, true, reason);
+    setSecondsLeft(focusMinutes * 60);
+  };
+
+  const handleAddBrainDump = (text: string) => {
+    const clean = text.trim().slice(0, 160);
+    if (!clean) return;
+    setBrainDumpNotes((prev) => [
+      { id: `bd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, text: clean, createdAtMs: Date.now(), done: false },
+      ...prev,
+    ]);
+  };
+
+  const handleToggleBrainDump = (id: string) => {
+    setBrainDumpNotes((prev) => prev.map((n) => (n.id === id ? { ...n, done: !n.done } : n)));
+  };
+
+  const handleDeleteBrainDump = (id: string) => {
+    setBrainDumpNotes((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleCreateFocusDuel = async () => {
+    if (!currentUid) {
+      onRequireSignIn?.();
+      return;
+    }
+    setDuelBusy(true);
+    setDuelFeedback(null);
+    try {
+      const created = await createFocusDuelInCloud({
+        goalLabel: focusGoalLabel,
+        durationMinutes: Math.max(15, focusMinutes),
+        hostName: currentDisplayName,
+        hostUsername: currentUsername,
+      });
+      setActiveDuel(created);
+      setDuelFeedback('1v1 Focus Duel room created! Share the link with a friend to lock in together.');
+    } catch (err) {
+      setDuelFeedback(err instanceof Error ? err.message : 'Unable to create Focus Duel room.');
+    } finally {
+      setDuelBusy(false);
+    }
+  };
+
+  const handleJoinFocusDuelByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUid) {
+      onRequireSignIn?.();
+      return;
+    }
+    const raw = duelCodeInput.trim();
+    if (!raw) return;
+    let extractedId = raw;
+    try {
+      if (raw.includes('focusDuel=')) {
+        extractedId = new URL(raw).searchParams.get('focusDuel') || raw;
+      }
+    } catch {
+      extractedId = raw;
+    }
+
+    setDuelBusy(true);
+    setDuelFeedback(null);
+    try {
+      const joined = await joinFocusDuelInCloud({
+        duelId: extractedId,
+        challengerName: currentDisplayName,
+        challengerUsername: currentUsername,
+      });
+      setActiveDuel(joined);
+      setFocusMinutes(joined.durationMinutes);
+      setSecondsLeft(joined.durationMinutes * 60);
+      setFocusGoalLabel(joined.goalLabel);
+      setDuelCodeInput('');
+      setDuelFeedback(`Locked into 1v1 Focus Duel! Hit Launch Monk Mode when ready.`);
+    } catch (err) {
+      setDuelFeedback(err instanceof Error ? err.message : 'Could not join Focus Duel room.');
+    } finally {
+      setDuelBusy(false);
+    }
+  };
+
+  const handleCopyDuelInvite = async () => {
+    if (!activeDuel) return;
+    const link = `${window.location.origin}/?focusDuel=${encodeURIComponent(activeDuel.id)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setDuelCopied(true);
+      window.setTimeout(() => setDuelCopied(false), 2500);
+    } catch {
+      setDuelFeedback(`Share code: ${activeDuel.id}`);
+    }
+  };
+
+  const handleCloseDuelRoom = async () => {
+    if (!activeDuel) return;
+    const idToDelete = activeDuel.id;
+    const isHost = currentUid === activeDuel.hostUid;
+    setActiveDuel(null);
+    if (isHost) {
+      await deleteFocusDuelInCloud(idToDelete).catch(() => undefined);
+    }
   };
 
   const completionPct =
@@ -301,10 +668,10 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2.5">
             <CalendarDays className="w-7 h-7 text-blue-600 dark:text-blue-400" />
-            Daily Study Planner &amp; XP Zone
+            Daily Study Planner &amp; Monk Mode
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Tick off daily targets, lock in with custom ambient vibes, and guard your streak.
+            Lock out distractions in Monk Mode, park stray thoughts, and earn +25% XP on your next test.
           </p>
         </div>
 
@@ -331,6 +698,16 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
         </div>
       </div>
 
+      {/* 1.25x Deep Work Test Boost Armed Banner */}
+      {xpStats.focusBoostArmed && (
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 dark:bg-emerald-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-emerald-950 dark:text-emerald-200">
+          <span className="inline-flex items-center gap-2 font-bold">
+            <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            1.25x Deep Work Test Boost Armed — your next graded mock test automatically earns +25% bonus Rank XP!
+          </span>
+        </div>
+      )}
+
       {/* Streak Oxygen Warning or Freeze Protection Notice */}
       {freezeSavedToday && (
         <div className="rounded-2xl border border-sky-200 dark:border-sky-900 bg-sky-50/80 dark:bg-sky-950/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-sky-900 dark:text-sky-200">
@@ -352,230 +729,362 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
 
       {/* Main 12-Col Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left 7 Cols: Daily To-Do List */}
-        <section className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setSelectedDay('today')}
-                className={`px-3.5 py-1.5 rounded-lg cursor-pointer ${
-                  selectedDay === 'today'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                Today
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedDay('tomorrow')}
-                className={`px-3.5 py-1.5 rounded-lg cursor-pointer ${
-                  selectedDay === 'tomorrow'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                Tomorrow
-              </button>
+        {/* Left 7 Cols: Daily To-Do List + Brain-Dump Scratchpad + Focus Insights */}
+        <div className="lg:col-span-7 space-y-6">
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDay('today')}
+                  className={`px-3.5 py-1.5 rounded-lg cursor-pointer ${
+                    selectedDay === 'today'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDay('tomorrow')}
+                  className={`px-3.5 py-1.5 rounded-lg cursor-pointer ${
+                    selectedDay === 'tomorrow'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Tomorrow
+                </button>
+              </div>
+
+              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                  {completedTodayCount}/{dayTasks.length}
+                </span>{' '}
+                Done ({completionPct}%)
+              </div>
             </div>
 
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-              <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
-                {completedTodayCount}/{dayTasks.length}
-              </span>{' '}
-              Done ({completionPct}%)
+            <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-500 transition-all duration-300"
+                style={{ width: `${completionPct}%` }}
+              />
             </div>
-          </div>
 
-          {/* Progress Bar */}
-          <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-500 transition-all duration-300"
-              style={{ width: `${completionPct}%` }}
-            />
-          </div>
+            <form onSubmit={handleAddTask} className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  maxLength={140}
+                  placeholder="Add today's target (e.g., Electrostatics 30 PYQs)..."
+                  className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="submit"
+                  disabled={!newTitle.trim()}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 disabled:opacity-40 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Task
+                </button>
+              </div>
 
-          {/* Add To-Do Form */}
-          <form onSubmit={handleAddTask} className="space-y-2.5">
-            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="Subject tag"
+                  value={newTag}
+                  onChange={(e) => setNewTag(e.target.value as PlannerTag)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {SUBJECT_TAGS.map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Task priority"
+                  value={newPriority}
+                  onChange={(e) => setNewPriority(e.target.value as PlannerPriority)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <option value="must">Must Do</option>
+                  <option value="focus">Deep Focus</option>
+                  <option value="quick">Quick Win</option>
+                </select>
+              </div>
+            </form>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Quick Add Study Goals:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_PRESETS.map((p) => (
+                  <button
+                    key={p.title}
+                    type="button"
+                    onClick={() => handleAddPreset(p)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer"
+                  >
+                    + {p.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {dayTasks.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  No tasks planned for {selectedDay} yet.
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Add your study goals above and tick them off to grow your streak &amp; XP!
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                {dayTasks.map((task) => (
+                  <div
+                    key={task.id}
+                    className="py-3 flex items-center justify-between gap-3 group"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleTask(task.id)}
+                      className="flex-1 flex items-center gap-3 text-left min-w-0 cursor-pointer"
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 transition-colors ${
+                          task.completed
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:border-blue-500'
+                        }`}
+                      >
+                        {task.completed && <Check className="w-4 h-4 stroke-[3]" />}
+                      </span>
+
+                      <div className="min-w-0">
+                        <p
+                          className={`text-sm font-semibold truncate ${
+                            task.completed
+                              ? 'line-through text-slate-400 dark:text-slate-500'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {task.title}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {task.tag} ·{' '}
+                          {task.priority === 'must'
+                            ? 'Must Do'
+                            : task.priority === 'focus'
+                              ? 'Deep Focus'
+                              : 'Quick Win'}
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTask(task.id)}
+                      aria-label={`Delete ${task.title}`}
+                      className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Brain-Dump Scratchpad Card */}
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <NotebookPen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  Brain-Dump Scratchpad
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Jot stray doubts here during Monk Mode so you never break flow to Google something.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                {brainDumpNotes.filter((n) => !n.done).length} open
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!brainDumpInput.trim()) return;
+                handleAddBrainDump(brainDumpInput);
+                setBrainDumpInput('');
+              }}
+              className="flex gap-2"
+            >
               <input
                 type="text"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                maxLength={140}
-                placeholder="Add today's target (e.g., Electrostatics 30 PYQs)..."
-                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                value={brainDumpInput}
+                onChange={(e) => setBrainDumpInput(e.target.value)}
+                maxLength={160}
+                placeholder="Park a quick thought (e.g., Revise Nernst equation edge case)..."
+                className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <button
                 type="submit"
-                disabled={!newTitle.trim()}
-                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-bold hover:bg-blue-700 disabled:opacity-40 cursor-pointer shrink-0"
+                disabled={!brainDumpInput.trim()}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
               >
-                <Plus className="w-4 h-4" />
-                Add Task
+                Save Note
               </button>
-            </div>
+            </form>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <select
-                aria-label="Subject tag"
-                value={newTag}
-                onChange={(e) => setNewTag(e.target.value as PlannerTag)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                {SUBJECT_TAGS.map((tag) => (
-                  <option key={tag} value={tag}>
-                    {tag}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                aria-label="Task priority"
-                value={newPriority}
-                onChange={(e) => setNewPriority(e.target.value as PlannerPriority)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                <option value="must">Must Do</option>
-                <option value="focus">Deep Focus</option>
-                <option value="quick">Quick Win</option>
-              </select>
-            </div>
-          </form>
-
-          {/* 1-Tap Study Preset Buttons */}
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              Quick Add Study Goals:
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_PRESETS.map((p) => (
-                <button
-                  key={p.title}
-                  type="button"
-                  onClick={() => handleAddPreset(p)}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer"
-                >
-                  + {p.title}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Interactive Task List */}
-          {dayTasks.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                No tasks planned for {selectedDay} yet.
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Add your study goals above and tick them off to grow your streak &amp; XP!
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
-              {dayTasks.map((task) => (
-                <div
-                  key={task.id}
-                  className="py-3 flex items-center justify-between gap-3 group"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleToggleTask(task.id)}
-                    className="flex-1 flex items-center gap-3 text-left min-w-0 cursor-pointer"
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 transition-colors ${
-                        task.completed
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:border-blue-500'
-                      }`}
+            {brainDumpNotes.length > 0 && (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 max-h-56 overflow-y-auto pr-1">
+                {brainDumpNotes.map((note) => (
+                  <div key={note.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleBrainDump(note.id)}
+                      className="flex-1 flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
                     >
-                      {task.completed && <Check className="w-4 h-4 stroke-[3]" />}
-                    </span>
-
-                    <div className="min-w-0">
-                      <p
-                        className={`text-sm font-semibold truncate ${
-                          task.completed
-                            ? 'line-through text-slate-400 dark:text-slate-500'
-                            : 'text-slate-900 dark:text-white'
+                      <span
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                          note.done
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
                         }`}
                       >
-                        {task.title}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {task.tag} ·{' '}
-                        {task.priority === 'must'
-                          ? 'Must Do'
-                          : task.priority === 'focus'
-                            ? 'Deep Focus'
-                            : 'Quick Win'}
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteTask(task.id)}
-                    aria-label={`Delete ${task.title}`}
-                    className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Right 5 Cols: Non-Test XP Boosters */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* 1. Daily Vibe Check-In */}
-          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-500" />
-                Daily Vibe Check-In
-              </h2>
-              {checkedInToday && (
-                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Done Today
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tap your energy mode today to protect your streak and claim your daily check-in XP.
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {MOODS.map((m) => {
-                const active = savedMood === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => handleDailyCheckIn(m.id)}
-                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                      active
-                        ? 'border-blue-600 bg-blue-600 text-white'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-blue-400'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
+                        {note.done && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                      <span
+                        className={`text-xs sm:text-sm truncate ${
+                          note.done
+                            ? 'line-through text-slate-400 dark:text-slate-500'
+                            : 'text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {note.text}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBrainDump(note.id)}
+                      aria-label="Delete note"
+                      className="p-2 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
-          {/* 2. Focus Lock Pomodoro + Live Study Vibes Engine */}
+          {/* Focus & Distraction Analytics Card */}
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                Focus &amp; Distraction Insights
+              </h2>
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                {focusInsights.totalSessions} sprint{focusInsights.totalSessions === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Unbroken Rate
+                </p>
+                <p className="text-lg font-extrabold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {focusInsights.unbrokenRatePct}%
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Deep Focus
+                </p>
+                <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-white tabular-nums">
+                  {focusInsights.totalFocusMinutes}m
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Best Hour
+                </p>
+                <p className="text-lg font-extrabold font-mono text-blue-600 dark:text-blue-400 tabular-nums">
+                  {focusInsights.bestFocusHourLabel || '--'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Peak Breaks
+                </p>
+                <p className="text-lg font-extrabold font-mono text-amber-600 dark:text-amber-400 tabular-nums">
+                  {focusInsights.peakDistractionHourLabel || '0 breaks'}
+                </p>
+              </div>
+            </div>
+
+            {focusLogs.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Complete a Focus Lock or Monk Mode sprint to map your distraction hours and deep-work streak.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                {focusLogs.slice(0, 4).map((log) => (
+                  <div
+                    key={log.id}
+                    className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {log.monkMode ? 'Monk Mode' : 'Focus Timer'} ·{' '}
+                        <span className="font-mono tabular-nums">{log.completedMinutes}m</span>
+                        {log.exitReason ? ` (${log.exitReason})` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {new Date(log.createdAtMs).toLocaleTimeString([], {
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })}{' '}
+                        · {log.dateKey}
+                      </p>
+                    </div>
+                    <span
+                      className={`font-mono font-bold shrink-0 ${
+                        log.unbroken
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {log.unbroken ? 'Unbroken' : `${log.breaksCount} break(s)`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right 5 Cols: Focus Lock, Monk Mode, 1v1 Focus Duel, Check-In, Shield & Warmup */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* 1. Focus Lock Pomodoro + Strict Monk Mode */}
           <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                 <Headphones className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                Focus Lock &amp; Study Vibes
+                Focus Lock &amp; Monk Mode
               </h2>
               <button
                 type="button"
@@ -609,15 +1118,15 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
               onChange={(e) => setFocusGoalLabel(e.target.value)}
               maxLength={80}
               placeholder="What are you locking in on?"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
+              className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
             />
 
-            <div className="text-center py-1.5 space-y-1">
+            <div className="text-center py-1 space-y-1">
               <p className="text-4xl font-extrabold font-mono text-slate-900 dark:text-white tabular-nums tracking-tight">
                 {formatDuration(secondsLeft)}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Complete a sprint to unlock extra Rank XP
+                15m+ unbroken sprint arms a <strong className="text-emerald-600 dark:text-emerald-400">1.25x XP boost</strong> for your next mock test
               </p>
             </div>
 
@@ -640,6 +1149,48 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
                   {m}m
                 </button>
               ))}
+            </div>
+
+            {/* Blocked-App Pledge & DND Readiness */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-rose-500" />
+                  Apps You Pledge to Lock Out
+                </span>
+                <button
+                  type="button"
+                  onClick={handleArmDndReadiness}
+                  className={`inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                    dndReady
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-blue-600'
+                  }`}
+                >
+                  <BellOff className="w-3 h-3" />
+                  {dndReady ? 'DND Ready ✓' : 'Enable DND Alert'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {DISTRACTION_APPS.map((app) => {
+                  const selected = pledgedApps.includes(app.id);
+                  return (
+                    <button
+                      key={app.id}
+                      type="button"
+                      onClick={() => handleTogglePledgeApp(app.id)}
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold truncate cursor-pointer transition-colors ${
+                        selected
+                          ? 'border-rose-500/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {app.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Study Soundscape Selector + Volume */}
@@ -695,41 +1246,210 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => setTimerRunning((r) => !r)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600 text-white text-xs sm:text-sm font-bold hover:bg-blue-700 cursor-pointer"
+                onClick={handleLaunchMonkMode}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-extrabold hover:opacity-90 cursor-pointer"
               >
-                {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                {timerRunning ? 'Pause' : 'Start Focus'}
+                <ShieldCheck className="w-4 h-4 text-emerald-400 dark:text-emerald-600" />
+                Launch Strict Monk Mode
               </button>
 
-              {elapsedMin >= 5 && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleFinishSprintEarly}
-                  className="px-3 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
+                  onClick={() => setTimerRunning((r) => !r)}
+                  className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-blue-600 text-white text-xs sm:text-sm font-bold hover:bg-blue-700 cursor-pointer"
                 >
-                  Claim ({elapsedMin}m)
+                  {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                  {timerRunning ? 'Pause' : 'Standard Timer'}
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setTimerRunning(false);
-                  setSecondsLeft(focusMinutes * 60);
-                }}
-                aria-label="Reset focus timer"
-                className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
+                {elapsedMin >= 5 && (
+                  <button
+                    type="button"
+                    onClick={handleFinishSprintEarly}
+                    className="min-h-[42px] px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
+                  >
+                    Claim ({elapsedMin}m)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTimerRunning(false);
+                    setSecondsLeft(focusMinutes * 60);
+                    sessionBreaksRef.current = 0;
+                    sessionBreakHoursRef.current = [];
+                    setSessionBreaksCount(0);
+                  }}
+                  aria-label="Reset focus timer"
+                  className="min-h-[42px] p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </section>
 
-          {/* 2b. Streak Freeze Shield Armour */}
+          {/* 2. Live 1v1 Focus Duel Room */}
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Swords className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                1v1 Live Focus Duel
+              </h2>
+              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                +8 Bonus XP
+              </span>
+            </div>
+
+            {!activeDuel ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Study side-by-side in real time. Whoever completes the sprint with fewer distraction breaks wins!
+                </p>
+
+                <button
+                  type="button"
+                  disabled={duelBusy}
+                  onClick={handleCreateFocusDuel}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {duelBusy ? 'Preparing Room...' : `Create ${Math.max(15, focusMinutes)}m Focus Duel Link`}
+                </button>
+
+                <form onSubmit={handleJoinFocusDuelByCode} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={duelCodeInput}
+                    onChange={(e) => setDuelCodeInput(e.target.value)}
+                    placeholder="Paste room link or ID..."
+                    className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={duelBusy || !duelCodeInput.trim()}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-indigo-500 disabled:opacity-40 cursor-pointer"
+                  >
+                    Join
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 dark:bg-indigo-950/35 p-3.5 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-indigo-950 dark:text-indigo-200 truncate">
+                    {activeDuel.goalLabel} ({activeDuel.durationMinutes}m)
+                  </span>
+                  <span className="font-mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase">
+                    {activeDuel.status}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-900/60 p-2.5">
+                    <p className="text-[11px] font-sans font-bold text-slate-800 dark:text-slate-200 truncate">
+                      {activeDuel.hostUsername ? `@${activeDuel.hostUsername}` : activeDuel.hostName}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {activeDuel.hostBreaks} breaks · {activeDuel.hostFinished ? 'Done' : 'Active'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-900/60 p-2.5">
+                    <p className="text-[11px] font-sans font-bold text-slate-800 dark:text-slate-200 truncate">
+                      {activeDuel.challengerUid
+                        ? activeDuel.challengerUsername
+                          ? `@${activeDuel.challengerUsername}`
+                          : activeDuel.challengerName || 'Friend'
+                        : 'Waiting for friend...'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {activeDuel.challengerUid
+                        ? `${activeDuel.challengerBreaks} breaks · ${activeDuel.challengerFinished ? 'Done' : 'Active'}`
+                        : 'Share link below'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyDuelInvite}
+                    className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-bold hover:bg-indigo-700 cursor-pointer"
+                  >
+                    {duelCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {duelCopied ? 'Invite Copied' : 'Copy Invite Link'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleLaunchMonkMode}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 cursor-pointer"
+                  >
+                    Enter Duel
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCloseDuelRoom}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                  >
+                    Leave
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {duelFeedback && (
+              <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                {duelFeedback}
+              </p>
+            )}
+          </section>
+
+          {/* 3. Daily Vibe Check-In */}
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                Daily Vibe Check-In
+              </h2>
+              {checkedInToday && (
+                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Done Today
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tap your energy mode today to protect your streak and claim your daily check-in XP.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {MOODS.map((m) => {
+                const active = savedMood === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleDailyCheckIn(m.id)}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-blue-400'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 4. Streak Freeze Shield Armour */}
           <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -755,7 +1475,7 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
             </button>
           </section>
 
-          {/* 3. Daily 30-Second Brain Warmup */}
+          {/* 5. Daily 30-Second Brain Warmup */}
           <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -799,6 +1519,31 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
           </section>
         </div>
       </div>
+
+      {/* Fullscreen Strict Monk Mode Overlay */}
+      <MonkModeOverlay
+        open={monkModeOpen}
+        timerRunning={timerRunning}
+        secondsLeft={secondsLeft}
+        focusMinutes={focusMinutes}
+        focusGoalLabel={focusGoalLabel}
+        pledgedApps={pledgedApps}
+        dndReady={dndReady}
+        soundPreset={soundPreset}
+        soundVolume={soundVolume}
+        brainDumpNotes={brainDumpNotes}
+        sessionBreaksCount={sessionBreaksCount}
+        activeDuel={activeDuel}
+        currentUid={currentUid}
+        onChangeSoundPreset={setSoundPreset}
+        onChangeSoundVolume={setSoundVolume}
+        onToggleTimerRunning={() => setTimerRunning((r) => !r)}
+        onAddBrainDump={handleAddBrainDump}
+        onToggleBrainDump={handleToggleBrainDump}
+        onDeleteBrainDump={handleDeleteBrainDump}
+        onBreakDetected={handleMonkBreakDetected}
+        onConfirmExit={handleMonkConfirmExit}
+      />
     </div>
   );
 };

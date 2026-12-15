@@ -225,10 +225,11 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'testTitle', 'stream', 'institution', 'publishedBy', 'bestFor',
           'totalQuestions', 'durationMinutes', 'marksCorrect', 'marksNegative',
-          'sectionsJson', 'chunkCount', 'hasAnswerKey', 'isPublished', 'createdAt', 'updatedAt'
+          'sectionsJson', 'chunkCount', 'hasAnswerKey', 'isPublished', 'isOfficialAdmin',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id) && data.id == testId
-        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId) && (isAdmin() || data.ownerId == request.auth.uid)
         && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 120
         && data.stream is string && data.stream in ['JEE', 'NEET', '10th', '12th', 'SSC', 'UPSC', 'Other']
         && data.institution is string && data.institution.size() <= 100
@@ -242,6 +243,7 @@ service cloud.firestore {
         && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 100
         && data.hasAnswerKey is bool
         && data.isPublished is bool
+        && (!('isOfficialAdmin' in data) || data.isOfficialAdmin is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -310,6 +312,36 @@ service cloud.firestore {
         && isValidId(data.challengeId) && data.challengeId == challengeId
         && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 100
         && data.slidesJson is string && data.slidesJson.size() >= 2 && data.slidesJson.size() <= 920000;
+    }
+
+    function isValidFocusDuel(data, duelId) {
+      return data.keys().hasAll([
+          'id', 'hostUid', 'hostName', 'goalLabel', 'durationMinutes', 'status',
+          'startedAtMs', 'hostBreaks', 'hostFinished', 'challengerUid',
+          'challengerBreaks', 'challengerFinished', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'hostUid', 'hostName', 'hostUsername', 'goalLabel', 'durationMinutes', 'status',
+          'startedAtMs', 'hostBreaks', 'hostFinished', 'challengerUid', 'challengerName',
+          'challengerUsername', 'challengerBreaks', 'challengerFinished', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == duelId
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && (!('hostUsername' in data) || (data.hostUsername is string && data.hostUsername.size() <= 30))
+        && data.goalLabel is string && data.goalLabel.size() <= 80
+        && data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 120
+        && data.status is string && data.status in ['waiting', 'active', 'completed']
+        && data.startedAtMs is int && data.startedAtMs >= 0
+        && data.hostBreaks is int && data.hostBreaks >= 0 && data.hostBreaks <= 500
+        && data.hostFinished is bool
+        && data.challengerUid is string && data.challengerUid.size() <= 128
+        && (!('challengerName' in data) || (data.challengerName is string && data.challengerName.size() <= 80))
+        && (!('challengerUsername' in data) || (data.challengerUsername is string && data.challengerUsername.size() <= 30))
+        && data.challengerBreaks is int && data.challengerBreaks >= 0 && data.challengerBreaks <= 500
+        && data.challengerFinished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -453,35 +485,75 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
     }
 
-    // 6. Official Admin-Published Public Mock Tests
+    // 6. Community & Admin Public Mock Tests (Non-admins strictly locked to @username attribution)
     match /publicTests/{testId} {
-      allow get: if isValidId(testId) && (existing().isPublished == true || isAdmin());
+      allow get: if isValidId(testId) && (existing().isPublished == true || isAdmin() || isOwner(existing().ownerId));
       allow list: if resource.data.isPublished == true;
 
-      allow create: if isAdmin()
+      allow create: if isSignedIn()
         && isValidId(testId)
         && isValidPublicTest(incoming(), testId)
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().isOfficialAdmin == false
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username is string
+            && incoming().publishedBy == ('@' + get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username)
+          )
+        );
 
-      allow update: if isAdmin()
+      allow update: if isSignedIn()
         && isValidId(testId)
         && isValidPublicTest(incoming(), testId)
         && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'publishedBy', 'isOfficialAdmin', 'testTitle', 'stream', 'institution', 'bestFor', 'isPublished', 'updatedAt'
+          ]))
+          || (
+            isOwner(existing().ownerId)
+            && incoming().publishedBy == existing().publishedBy
+            && (!('isOfficialAdmin' in existing()) || incoming().isOfficialAdmin == existing().isOfficialAdmin)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'testTitle', 'institution', 'bestFor', 'isPublished', 'updatedAt'
+            ])
+          )
+        );
 
-      allow delete: if isAdmin() && isValidId(testId);
+      allow delete: if isValidId(testId) && (isAdmin() || isOwner(existing().ownerId));
 
       // 6a. Chunked Question Slides (fetched when student attempts test)
       match /slideChunks/{chunkId} {
         allow get: if isValidId(testId) && isValidId(chunkId) && existing().testId == testId;
         allow list: if isValidId(testId) && resource.data.testId == testId;
-        allow create, update: if isAdmin()
+        allow create, update: if isSignedIn()
           && isValidId(testId)
           && isValidId(chunkId)
-          && isValidPublicTestSlideChunk(incoming(), testId, chunkId);
-        allow delete: if isAdmin() && isValidId(testId) && isValidId(chunkId);
+          && isValidPublicTestSlideChunk(incoming(), testId, chunkId)
+          && (
+            isAdmin()
+            || (
+              exists(/databases/$(database)/documents/publicTests/$(testId))
+              && get(/databases/$(database)/documents/publicTests/$(testId)).data.ownerId == request.auth.uid
+            )
+          );
+        allow delete: if isSignedIn()
+          && isValidId(testId)
+          && isValidId(chunkId)
+          && (
+            isAdmin()
+            || (
+              exists(/databases/$(database)/documents/publicTests/$(testId))
+              && get(/databases/$(database)/documents/publicTests/$(testId)).data.ownerId == request.auth.uid
+            )
+          );
       }
 
       // 6b. Official Answer Key (fetched on exam submit, never listed)
@@ -490,12 +562,28 @@ service cloud.firestore {
           && docId == 'key'
           && exists(/databases/$(database)/documents/publicTests/$(testId));
         allow list: if false;
-        allow create, update: if isAdmin()
+        allow create, update: if isSignedIn()
           && isValidId(testId)
           && docId == 'key'
           && isValidPublicTestAnswerKey(incoming(), testId)
-          && incoming().updatedAt == request.time;
-        allow delete: if isAdmin() && isValidId(testId) && docId == 'key';
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              exists(/databases/$(database)/documents/publicTests/$(testId))
+              && get(/databases/$(database)/documents/publicTests/$(testId)).data.ownerId == request.auth.uid
+            )
+          );
+        allow delete: if isSignedIn()
+          && isValidId(testId)
+          && docId == 'key'
+          && (
+            isAdmin()
+            || (
+              exists(/databases/$(database)/documents/publicTests/$(testId))
+              && get(/databases/$(database)/documents/publicTests/$(testId)).data.ownerId == request.auth.uid
+            )
+          );
       }
     }
 
@@ -553,6 +641,57 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/testChallenges/$(challengeId))
           && get(/databases/$(database)/documents/testChallenges/$(challengeId)).data.ownerId == request.auth.uid;
       }
+    }
+
+    // 8. Synchronized 1v1 Focus Lock Duels
+    match /focusDuels/{duelId} {
+      allow get: if isValidId(duelId) && isSignedIn();
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(duelId)
+        && isValidFocusDuel(incoming(), duelId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().challengerUid == ''
+        && incoming().status == 'waiting'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(duelId)
+        && isValidFocusDuel(incoming(), duelId)
+        && incoming().id == existing().id
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(existing().hostUid)
+            && incoming().challengerUid == existing().challengerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'startedAtMs', 'hostBreaks', 'hostFinished', 'updatedAt'
+            ])
+          )
+          || (
+            existing().challengerUid == ''
+            && incoming().challengerUid == request.auth.uid
+            && incoming().hostUid != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'challengerUid', 'challengerName', 'challengerUsername',
+              'status', 'startedAtMs', 'challengerBreaks', 'challengerFinished', 'updatedAt'
+            ])
+          )
+          || (
+            existing().challengerUid != ''
+            && isOwner(existing().challengerUid)
+            && incoming().challengerUid == existing().challengerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'startedAtMs', 'challengerBreaks', 'challengerFinished', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(duelId) && isOwner(existing().hostUid);
     }
   }
 }

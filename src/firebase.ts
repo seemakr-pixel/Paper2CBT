@@ -31,6 +31,7 @@ import {
   getFirestore,
   initializeFirestore,
   limit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -55,6 +56,7 @@ import type {
   AnswerOption,
   ChallengeDuelMeta,
   ExamStream,
+  FocusDuelRecord,
   LeaderboardEntryRecord,
   PublicProfile,
   PublicTestRecord,
@@ -1885,13 +1887,23 @@ export async function publishPublicTestToCloud(params: {
   answerKey: AnswerOption[];
 }): Promise<PublicTestRecord> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in first.');
+  if (!user) throw new Error('Please sign in first to publish a Public Test.');
   await user.reload().catch(() => undefined);
 
-  if (!isVerifiedAdminUser(user)) {
-    throw new Error(
-      'Public test publishing requires verified Admin login with shivangswaraj@gmail.com. Verify your email or sign in with Google using shivangswaraj@gmail.com.'
-    );
+  const isAdmin = isVerifiedAdminUser(user);
+  let resolvedPublisher = params.publishedBy.trim().slice(0, 60) || 'Admin';
+  let isOfficialAdmin = isAdmin;
+
+  if (!isAdmin) {
+    const prof = await getUserProfile(user.uid).catch(() => null);
+    const uname = prof?.username ? normalizeUsername(prof.username) : '';
+    if (!uname) {
+      throw new Error(
+        'Please set your unique @username in your Profile first before publishing a public test.'
+      );
+    }
+    resolvedPublisher = `@${uname}`;
+    isOfficialAdmin = false;
   }
 
   if (!params.slides || params.slides.length === 0) {
@@ -1942,7 +1954,7 @@ export async function publishPublicTestToCloud(params: {
       testTitle: params.testTitle.trim().slice(0, 120) || 'Public Mock Test',
       stream: params.stream,
       institution: params.institution.trim().slice(0, 100),
-      publishedBy: params.publishedBy.trim().slice(0, 60) || 'Admin',
+      publishedBy: resolvedPublisher,
       bestFor: params.bestFor.trim().slice(0, 140),
       totalQuestions: compactSlides.length,
       durationMinutes: Math.max(1, Math.min(600, Math.round(params.durationMinutes))),
@@ -1952,6 +1964,7 @@ export async function publishPublicTestToCloud(params: {
       chunkCount: chunks.length,
       hasAnswerKey,
       isPublished: true,
+      isOfficialAdmin,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1990,11 +2003,36 @@ export async function publishPublicTestToCloud(params: {
       chunkCount: chunks.length,
       hasAnswerKey,
       isPublished: true,
+      isOfficialAdmin,
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `publicTests/${testId}`);
+  }
+}
+
+export async function updatePublicTestAttributionInCloud(
+  testId: string,
+  publishedBy: string
+): Promise<{ publishedBy: string; isOfficialAdmin: boolean }> {
+  const user = auth.currentUser;
+  if (!isVerifiedAdminUser(user)) {
+    throw new Error('Only verified Admin can edit the publisher attribution.');
+  }
+  const safeId = toSafeId(testId);
+  const cleanPublisher = publishedBy.trim().slice(0, 60) || 'Admin';
+  const nextOfficialAdmin = cleanPublisher.toLowerCase() === 'admin';
+  const path = `publicTests/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'publicTests', safeId), {
+      publishedBy: cleanPublisher,
+      isOfficialAdmin: nextOfficialAdmin,
+      updatedAt: serverTimestamp(),
+    });
+    return { publishedBy: cleanPublisher, isOfficialAdmin: nextOfficialAdmin };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -2015,13 +2053,14 @@ export async function fetchPublicTestsFromCloud(): Promise<PublicTestRecord[]> {
         const updatedAtMs =
           data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : createdAtMs;
         const sections = parseJsonSafe<TestSection[]>(data.sectionsJson, []);
+        const pubBy = data.publishedBy || 'Admin';
         return {
           id: data.id || d.id,
           ownerId: data.ownerId,
           testTitle: data.testTitle || 'Public Test',
           stream: (data.stream as ExamStream) || 'Other',
           institution: data.institution || '',
-          publishedBy: data.publishedBy || 'Admin',
+          publishedBy: pubBy,
           bestFor: data.bestFor || '',
           totalQuestions: Number(data.totalQuestions) || 1,
           durationMinutes: Number(data.durationMinutes) || 60,
@@ -2031,6 +2070,10 @@ export async function fetchPublicTestsFromCloud(): Promise<PublicTestRecord[]> {
           chunkCount: Number(data.chunkCount) || 1,
           hasAnswerKey: Boolean(data.hasAnswerKey),
           isPublished: Boolean(data.isPublished),
+          isOfficialAdmin:
+            typeof data.isOfficialAdmin === 'boolean'
+              ? data.isOfficialAdmin
+              : pubBy.trim().toLowerCase() === 'admin',
           createdAtMs,
           updatedAtMs,
         } satisfies PublicTestRecord;
@@ -2358,6 +2401,254 @@ export async function deleteTestChallengeFromCloud(challengeId: string): Promise
     await deleteDoc(doc(db, 'testChallenges', safeId));
   } catch {
     // ignore cleanup miss when challenge doc does not exist
+  }
+}
+
+// =========================================================================
+// Synchronized 1v1 Live Focus Lock Duels (/focusDuels/{duelId})
+// =========================================================================
+
+function mapDocToFocusDuel(id: string, data: Record<string, unknown>): FocusDuelRecord {
+  const createdAtMs =
+    data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
+  const updatedAtMs =
+    data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : createdAtMs;
+  const rawStatus = data.status;
+  const status: FocusDuelRecord['status'] =
+    rawStatus === 'active' || rawStatus === 'completed' ? rawStatus : 'waiting';
+  return {
+    id: (typeof data.id === 'string' && data.id) || id,
+    hostUid: String(data.hostUid || ''),
+    hostName: String(data.hostName || 'Aspirant'),
+    ...(typeof data.hostUsername === 'string' && data.hostUsername
+      ? { hostUsername: data.hostUsername }
+      : {}),
+    goalLabel: String(data.goalLabel || 'Deep Study Sprint'),
+    durationMinutes: Math.max(5, Math.min(120, Number(data.durationMinutes) || 25)),
+    status,
+    startedAtMs: Math.max(0, Number(data.startedAtMs) || 0),
+    hostBreaks: Math.max(0, Number(data.hostBreaks) || 0),
+    hostFinished: Boolean(data.hostFinished),
+    challengerUid: String(data.challengerUid || ''),
+    ...(typeof data.challengerName === 'string' && data.challengerName
+      ? { challengerName: data.challengerName }
+      : {}),
+    ...(typeof data.challengerUsername === 'string' && data.challengerUsername
+      ? { challengerUsername: data.challengerUsername }
+      : {}),
+    challengerBreaks: Math.max(0, Number(data.challengerBreaks) || 0),
+    challengerFinished: Boolean(data.challengerFinished),
+    createdAtMs,
+    updatedAtMs,
+  };
+}
+
+export async function createFocusDuelInCloud(params: {
+  goalLabel: string;
+  durationMinutes: number;
+  hostName: string;
+  hostUsername?: string;
+}): Promise<FocusDuelRecord> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in required to create a 1v1 Focus Duel room.');
+  const duelId = toSafeId(`fd_${Math.random().toString(36).slice(2, 8)}_${Date.now().toString(36)}`);
+  const path = `focusDuels/${duelId}`;
+  const cleanGoal = (params.goalLabel.trim() || 'Deep Study Sprint').slice(0, 80);
+  const cleanMins = Math.max(5, Math.min(120, Math.round(params.durationMinutes)));
+  const cleanHost = (params.hostName.trim() || 'Aspirant').slice(0, 80);
+  const cleanUname = params.hostUsername ? normalizeUsername(params.hostUsername).slice(0, 30) : '';
+
+  try {
+    await setDoc(doc(db, 'focusDuels', duelId), {
+      id: duelId,
+      hostUid: user.uid,
+      hostName: cleanHost,
+      ...(cleanUname ? { hostUsername: cleanUname } : {}),
+      goalLabel: cleanGoal,
+      durationMinutes: cleanMins,
+      status: 'waiting',
+      startedAtMs: 0,
+      hostBreaks: 0,
+      hostFinished: false,
+      challengerUid: '',
+      challengerBreaks: 0,
+      challengerFinished: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      id: duelId,
+      hostUid: user.uid,
+      hostName: cleanHost,
+      ...(cleanUname ? { hostUsername: cleanUname } : {}),
+      goalLabel: cleanGoal,
+      durationMinutes: cleanMins,
+      status: 'waiting',
+      startedAtMs: 0,
+      hostBreaks: 0,
+      hostFinished: false,
+      challengerUid: '',
+      challengerBreaks: 0,
+      challengerFinished: false,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchFocusDuelFromCloud(duelId: string): Promise<FocusDuelRecord | null> {
+  if (!auth.currentUser) throw new Error('Please sign in first to join a 1v1 Focus Duel.');
+  const safeId = toSafeId(duelId);
+  const path = `focusDuels/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'focusDuels', safeId));
+    if (!snap.exists()) return null;
+    return mapDocToFocusDuel(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function joinFocusDuelInCloud(params: {
+  duelId: string;
+  challengerName: string;
+  challengerUsername?: string;
+}): Promise<FocusDuelRecord> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first to join this 1v1 Focus Duel.');
+  const safeId = toSafeId(params.duelId);
+  const path = `focusDuels/${safeId}`;
+  const docRef = doc(db, 'focusDuels', safeId);
+
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) {
+      throw new Error('Focus Duel room not found or already closed.');
+    }
+    const existing = mapDocToFocusDuel(snap.id, snap.data() as Record<string, unknown>);
+    if (existing.hostUid === user.uid || existing.challengerUid === user.uid) {
+      return existing;
+    }
+    if (existing.challengerUid) {
+      throw new Error('This Focus Duel room already has 2 locked-in students.');
+    }
+
+    const cleanName = (params.challengerName.trim() || 'Aspirant').slice(0, 80);
+    const cleanUname = params.challengerUsername
+      ? normalizeUsername(params.challengerUsername).slice(0, 30)
+      : '';
+    const startedNow = Date.now();
+
+    await updateDoc(docRef, {
+      challengerUid: user.uid,
+      challengerName: cleanName,
+      ...(cleanUname ? { challengerUsername: cleanUname } : {}),
+      status: 'active',
+      startedAtMs: existing.startedAtMs > 0 ? existing.startedAtMs : startedNow,
+      challengerBreaks: 0,
+      challengerFinished: false,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      ...existing,
+      challengerUid: user.uid,
+      challengerName: cleanName,
+      ...(cleanUname ? { challengerUsername: cleanUname } : {}),
+      status: 'active',
+      startedAtMs: existing.startedAtMs > 0 ? existing.startedAtMs : startedNow,
+      challengerBreaks: 0,
+      challengerFinished: false,
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Focus Duel')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateFocusDuelStateInCloud(
+  duel: FocusDuelRecord,
+  patch: Partial<
+    Pick<
+      FocusDuelRecord,
+      'status' | 'startedAtMs' | 'hostBreaks' | 'hostFinished' | 'challengerBreaks' | 'challengerFinished'
+    >
+  >
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const safeId = toSafeId(duel.id);
+  const path = `focusDuels/${safeId}`;
+  const isHost = user.uid === duel.hostUid;
+  const isChallenger = user.uid === duel.challengerUid;
+  if (!isHost && !isChallenger) return;
+
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.status !== undefined) payload.status = patch.status;
+  if (patch.startedAtMs !== undefined) payload.startedAtMs = Math.max(0, Math.round(patch.startedAtMs));
+  if (isHost) {
+    if (patch.hostBreaks !== undefined) payload.hostBreaks = Math.max(0, Math.round(patch.hostBreaks));
+    if (patch.hostFinished !== undefined) payload.hostFinished = Boolean(patch.hostFinished);
+  }
+  if (isChallenger) {
+    if (patch.challengerBreaks !== undefined) {
+      payload.challengerBreaks = Math.max(0, Math.round(patch.challengerBreaks));
+    }
+    if (patch.challengerFinished !== undefined) {
+      payload.challengerFinished = Boolean(patch.challengerFinished);
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'focusDuels', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeFocusDuel(
+  duelId: string,
+  onChange: (duel: FocusDuelRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const safeId = toSafeId(duelId);
+  const path = `focusDuels/${safeId}`;
+  return onSnapshot(
+    doc(db, 'focusDuels', safeId),
+    (snap) => {
+      if (!snap.exists()) {
+        onChange(null);
+        return;
+      }
+      onChange(mapDocToFocusDuel(snap.id, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    }
+  );
+}
+
+export async function deleteFocusDuelInCloud(duelId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  const safeId = toSafeId(duelId);
+  const path = `focusDuels/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'focusDuels', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

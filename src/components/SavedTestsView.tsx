@@ -10,6 +10,7 @@ import {
   Globe2,
   Layers,
   Loader2,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -29,13 +30,20 @@ interface SavedTestsViewProps {
   publicTests: PublicTestRecord[];
   publicTestsLoading: boolean;
   initialSubTab?: 'public' | 'attempts';
+  currentUid?: string | null;
+  isSignedIn?: boolean;
   isVerifiedAdmin: boolean;
   isPendingAdmin: boolean;
   onRefreshPublicTests: () => void;
   onAttemptPublicTest: (test: PublicTestRecord) => Promise<void>;
   onDeletePublicTest: (test: PublicTestRecord) => Promise<void>;
+  onUpdatePublicTestAuthor?: (
+    testId: string,
+    publishedBy: string
+  ) => Promise<{ publishedBy: string; isOfficialAdmin: boolean }>;
   onOpenAdminPublish: () => void;
   onVerifyAdminPrompt: () => void;
+  onRequireSignIn?: () => void;
   onViewReport: (attempt: TestAttemptRecord) => void;
   onEnterKey: (attempt: TestAttemptRecord) => void;
   onRetake: (attempt: TestAttemptRecord) => void;
@@ -49,13 +57,17 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
   publicTests,
   publicTestsLoading,
   initialSubTab = 'public',
+  currentUid = null,
+  isSignedIn = false,
   isVerifiedAdmin,
   isPendingAdmin,
   onRefreshPublicTests,
   onAttemptPublicTest,
   onDeletePublicTest,
+  onUpdatePublicTestAuthor,
   onOpenAdminPublish,
   onVerifyAdminPrompt,
+  onRequireSignIn,
   onViewReport,
   onEnterKey,
   onRetake,
@@ -68,6 +80,9 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
   const [launchingTestId, setLaunchingTestId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingPublicId, setDeletingPublicId] = useState<string | null>(null);
+  const [editingAuthor, setEditingAuthor] = useState(false);
+  const [authorDraft, setAuthorDraft] = useState('');
+  const [savingAuthor, setSavingAuthor] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const filteredPublicTests = useMemo(() => {
@@ -106,6 +121,41 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
     }
   };
 
+  const handleSaveAuthorEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPublicTest || !onUpdatePublicTestAuthor || !isVerifiedAdmin) return;
+    if (!authorDraft.trim()) return;
+    setActionError(null);
+    setSavingAuthor(true);
+    try {
+      const updated = await onUpdatePublicTestAuthor(selectedPublicTest.id, authorDraft.trim());
+      setSelectedPublicTest((prev) =>
+        prev
+          ? {
+              ...prev,
+              publishedBy: updated.publishedBy,
+              isOfficialAdmin: updated.isOfficialAdmin,
+            }
+          : prev
+      );
+      setEditingAuthor(false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to update Published By attribution.'
+      );
+    } finally {
+      setSavingAuthor(false);
+    }
+  };
+
+  const handleOpenPublishClick = () => {
+    if (!isSignedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+    onOpenAdminPublish();
+  };
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
       {/* Header Row */}
@@ -115,30 +165,30 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
             Tests
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Attempt official public mock tests by stream or review your personal saved attempts.
+            Attempt official &amp; community public mock tests by stream or review your personal attempts.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isVerifiedAdmin ? (
-            <button
-              type="button"
-              onClick={onOpenAdminPublish}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-bold hover:opacity-90 transition-opacity cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-emerald-400 dark:text-emerald-600" />
-              Publish Public Test
-            </button>
-          ) : isPendingAdmin ? (
+          <button
+            type="button"
+            onClick={handleOpenPublishClick}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-bold hover:opacity-90 transition-opacity cursor-pointer"
+          >
+            <Globe2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600" />
+            Publish Public Test
+          </button>
+
+          {isPendingAdmin && !isVerifiedAdmin && (
             <button
               type="button"
               onClick={onVerifyAdminPrompt}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-950/60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-950/60 cursor-pointer"
             >
               <ShieldCheck className="w-4 h-4" />
-              Verify Admin Email to Publish
+              Verify Admin
             </button>
-          ) : null}
+          )}
 
           <button
             type="button"
@@ -229,48 +279,55 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
                   : `No ${streamFilter} public tests yet`}
               </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                {isVerifiedAdmin
-                  ? 'Upload any question paper PDF via "Publish Public Test" so every aspirant can attempt it and rank live!'
-                  : 'Official Admin mock tests for JEE, NEET, 10th, 12th, and SSC will appear right here. You can always upload your own PDF meanwhile.'}
+                Upload any question paper PDF via &quot;Publish Public Test&quot; so every aspirant can attempt it and rank live!
               </p>
-              {isVerifiedAdmin && (
-                <button
-                  type="button"
-                  onClick={onOpenAdminPublish}
-                  className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 cursor-pointer"
-                >
-                  Publish First Public Test
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleOpenPublishClick}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 cursor-pointer"
+              >
+                Publish First Public Test
+              </button>
             </div>
           ) : (
-            /* Clean, Modern & Minimalistic Public Test Cards: ONLY Logo + Test Name + Stream */
+            /* Clean, Modern & Minimalistic Public Test Cards: Logo + Test Name + Stream (+ Published by @username for community) */
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredPublicTests.map((test) => (
-                <button
-                  key={test.id}
-                  type="button"
-                  onClick={() => {
-                    setActionError(null);
-                    setConfirmDeleteId(null);
-                    setSelectedPublicTest(test);
-                  }}
-                  className="group rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 text-left flex items-center gap-4 hover:border-blue-500/80 dark:hover:border-blue-500/80 hover:shadow-md transition-all cursor-pointer active:scale-[0.99]"
-                >
-                  <StreamLogo stream={test.stream} size="md" />
+              {filteredPublicTests.map((test) => {
+                const showCommunityAuthor =
+                  test.isOfficialAdmin === false || test.publishedBy.startsWith('@');
+                return (
+                  <button
+                    key={test.id}
+                    type="button"
+                    onClick={() => {
+                      setActionError(null);
+                      setConfirmDeleteId(null);
+                      setEditingAuthor(false);
+                      setAuthorDraft(test.publishedBy || 'Admin');
+                      setSelectedPublicTest(test);
+                    }}
+                    className="group rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 text-left flex items-center gap-4 hover:border-blue-500/80 dark:hover:border-blue-500/80 hover:shadow-md transition-all cursor-pointer active:scale-[0.99]"
+                  >
+                    <StreamLogo stream={test.stream} size="md" />
 
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                      {test.testTitle}
-                    </h3>
-                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 tracking-wide">
-                      {test.stream}
-                    </p>
-                  </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                        {test.testTitle}
+                      </h3>
+                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 tracking-wide">
+                        {test.stream}
+                      </p>
+                      {showCommunityAuthor && (
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                          Published by {test.publishedBy}
+                        </p>
+                      )}
+                    </div>
 
-                  <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-blue-500 group-hover:translate-x-0.5 transition-all shrink-0" />
-                </button>
-              ))}
+                    <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-blue-500 group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -404,7 +461,8 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
                 <StreamLogo stream={selectedPublicTest.stream} size="lg" />
                 <div className="min-w-0 space-y-1">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                    {selectedPublicTest.stream} Official Mock Test
+                    {selectedPublicTest.stream}{' '}
+                    {selectedPublicTest.isOfficialAdmin !== false ? 'Official Mock Test' : 'Community Mock Test'}
                   </span>
                   <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white leading-tight">
                     {selectedPublicTest.testTitle}
@@ -431,18 +489,52 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
                     Institution / Source
                   </p>
                   <p className="text-sm font-bold text-slate-900 dark:text-white">
-                    {selectedPublicTest.institution || 'Paper2CBT Official'}
+                    {selectedPublicTest.institution || 'Paper2CBT Community'}
                   </p>
                 </div>
 
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-1">
-                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    Published By
-                  </p>
-                  <p className="text-sm font-bold text-slate-900 dark:text-white">
-                    {selectedPublicTest.publishedBy || 'Admin'}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Published By
+                    </p>
+                    {isVerifiedAdmin && onUpdatePublicTestAuthor && !editingAuthor && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthorDraft(selectedPublicTest.publishedBy || 'Admin');
+                          setEditingAuthor(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                  {isVerifiedAdmin && editingAuthor ? (
+                    <form onSubmit={handleSaveAuthorEdit} className="flex items-center gap-1.5 pt-0.5">
+                      <input
+                        type="text"
+                        value={authorDraft}
+                        onChange={(e) => setAuthorDraft(e.target.value)}
+                        maxLength={60}
+                        className="min-w-0 flex-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingAuthor || !authorDraft.trim()}
+                        className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingAuthor ? '...' : 'Save'}
+                      </button>
+                    </form>
+                  ) : (
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {selectedPublicTest.publishedBy || 'Admin'}
+                    </p>
+                  )}
                 </div>
 
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-1">
@@ -515,7 +607,7 @@ export const SavedTestsView: React.FC<SavedTestsViewProps> = ({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                {isVerifiedAdmin ? (
+                {isVerifiedAdmin || (Boolean(currentUid) && currentUid === selectedPublicTest.ownerId) ? (
                   confirmDeleteId === selectedPublicTest.id ? (
                     <div className="flex items-center gap-2">
                       <button

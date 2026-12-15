@@ -156,3 +156,176 @@ export function mergePlannerStateFromCloud(
   }
   return { tasks: mergedTasks, moods: mergedMoods };
 }
+
+// =========================================================================
+// Monk Mode Pledge Apps, Brain-Dump Scratchpad & Distraction Analytics
+// =========================================================================
+
+import type { BrainDumpNote, DistractionAppId, FocusSessionLog } from '../types';
+
+const PLEDGE_APPS_KEY = 'paper2cbt_pledge_apps_v1';
+const BRAIN_DUMP_KEY = 'paper2cbt_brain_dump_v1';
+const FOCUS_LOGS_KEY = 'paper2cbt_focus_logs_v1';
+
+export const DISTRACTION_APPS: Array<{
+  id: DistractionAppId;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'instagram', label: 'Instagram Reels', shortLabel: 'Instagram' },
+  { id: 'snapchat', label: 'Snapchat', shortLabel: 'Snapchat' },
+  { id: 'youtube_shorts', label: 'YouTube Shorts', shortLabel: 'YT Shorts' },
+  { id: 'games', label: 'BGMI / Games', shortLabel: 'Games' },
+  { id: 'twitter', label: 'X / Twitter', shortLabel: 'X / Twitter' },
+  { id: 'whatsapp', label: 'WhatsApp Chats', shortLabel: 'WhatsApp' },
+];
+
+export function loadPledgeApps(): DistractionAppId[] {
+  try {
+    const raw = localStorage.getItem(PLEDGE_APPS_KEY);
+    if (!raw) return ['instagram', 'snapchat', 'youtube_shorts'];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DistractionAppId[]) : ['instagram', 'youtube_shorts'];
+  } catch {
+    return ['instagram', 'youtube_shorts'];
+  }
+}
+
+export function savePledgeApps(apps: DistractionAppId[]): void {
+  try {
+    localStorage.setItem(PLEDGE_APPS_KEY, JSON.stringify(apps));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadBrainDumpNotes(): BrainDumpNote[] {
+  try {
+    const raw = localStorage.getItem(BRAIN_DUMP_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as BrainDumpNote[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBrainDumpNotes(notes: BrainDumpNote[]): void {
+  try {
+    localStorage.setItem(BRAIN_DUMP_KEY, JSON.stringify(notes.slice(0, 80)));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadFocusLogs(): FocusSessionLog[] {
+  try {
+    const raw = localStorage.getItem(FOCUS_LOGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as FocusSessionLog[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFocusLogs(logs: FocusSessionLog[]): void {
+  try {
+    localStorage.setItem(FOCUS_LOGS_KEY, JSON.stringify(logs.slice(-120)));
+  } catch {
+    // ignore
+  }
+}
+
+export function recordFocusLog(entry: Omit<FocusSessionLog, 'id' | 'dateKey' | 'createdAtMs'>): FocusSessionLog[] {
+  const full: FocusSessionLog = {
+    ...entry,
+    id: `flog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    dateKey: todayDateKey(),
+    createdAtMs: Date.now(),
+  };
+  const updated = [full, ...loadFocusLogs()].slice(0, 120);
+  saveFocusLogs(updated);
+  return updated;
+}
+
+function formatHourWindow(hour: number): string {
+  const h = ((hour % 24) + 24) % 24;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12} ${suffix}`;
+}
+
+export interface FocusInsightsSummary {
+  totalSessions: number;
+  unbrokenSessions: number;
+  unbrokenRatePct: number;
+  totalFocusMinutes: number;
+  totalBreaks: number;
+  peakDistractionHourLabel: string | null;
+  bestFocusHourLabel: string | null;
+  hourlyBuckets: Array<{ hour: number; focusMins: number; breaks: number }>;
+}
+
+export function computeFocusInsights(logs: FocusSessionLog[]): FocusInsightsSummary {
+  const hourlyBuckets = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    focusMins: 0,
+    breaks: 0,
+  }));
+
+  let unbrokenSessions = 0;
+  let totalFocusMinutes = 0;
+  let totalBreaks = 0;
+
+  for (const log of logs) {
+    if (log.unbroken && log.completedMinutes > 0) unbrokenSessions++;
+    totalFocusMinutes += Math.max(0, log.completedMinutes);
+    totalBreaks += Math.max(0, log.breaksCount);
+    const h = Math.max(0, Math.min(23, log.hourOfDay));
+    hourlyBuckets[h].focusMins += Math.max(0, log.completedMinutes);
+    if (Array.isArray(log.breakHours) && log.breakHours.length > 0) {
+      for (const bh of log.breakHours) {
+        const cleanBh = Math.max(0, Math.min(23, bh));
+        hourlyBuckets[cleanBh].breaks += 1;
+      }
+    } else if (log.breaksCount > 0) {
+      hourlyBuckets[h].breaks += log.breaksCount;
+    }
+  }
+
+  let peakDistractionHour: number | null = null;
+  let peakBreaks = 0;
+  let bestFocusHour: number | null = null;
+  let bestScore = -1;
+
+  for (const b of hourlyBuckets) {
+    if (b.breaks > peakBreaks) {
+      peakBreaks = b.breaks;
+      peakDistractionHour = b.hour;
+    }
+    if (b.focusMins > 0) {
+      const score = b.focusMins - b.breaks * 10;
+      if (score > bestScore) {
+        bestScore = score;
+        bestFocusHour = b.hour;
+      }
+    }
+  }
+
+  const totalSessions = logs.length;
+  const unbrokenRatePct =
+    totalSessions === 0 ? 100 : Math.round((unbrokenSessions / totalSessions) * 100);
+
+  return {
+    totalSessions,
+    unbrokenSessions,
+    unbrokenRatePct,
+    totalFocusMinutes,
+    totalBreaks,
+    peakDistractionHourLabel:
+      peakDistractionHour !== null ? formatHourWindow(peakDistractionHour) : null,
+    bestFocusHourLabel: bestFocusHour !== null ? formatHourWindow(bestFocusHour) : null,
+    hourlyBuckets,
+  };
+}
